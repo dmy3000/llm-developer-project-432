@@ -1,0 +1,11 @@
+openai-agents>=0.2,<1
+openai>=1.50
+fastapi>=0.115
+uvicorn>=0.30
+pydantic>=2.7
+pydantic-settings>=2.3
+psycopg[binary]>=3.2
+psycopg-pool>=3.2
+celery>=5.4,<6
+temporalio>=1.14,<2
+structlog>=24.1

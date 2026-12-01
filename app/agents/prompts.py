@@ -1,0 +1,78 @@
+"""Промпт как код: три агента кард-пайплайна — extractor, generator, critic.
+
+Схема дублируется текстом в промпте: LM Studio не поддерживает
+strict JSON mode.
+"""
+from agents import Agent, AgentOutputSchema, ModelSettings
+
+from app.core.config import settings
+from app.schemas import CritiqueReport, SupplierFacts
+
+_MODEL = settings.llm_model
+
+# Reasoning-модели (gemma-4 и т.п.) тратят токены на «размышления» до ответа:
+# без запаса max_tokens бюджет кончается раньше content, и LM Studio
+# обрывает stream по таймауту. 4096 хватает на размышления + JSON-ответ.
+_MODEL_SETTINGS = ModelSettings(max_tokens=4096, temperature=0.4)
+
+extractor_agent = Agent(
+    name="Extractor",
+    instructions=(
+        "Ты — извлекатель фактов. Из текста поставщика выдели структурированные факты.\n"
+        "Верни СТРОГО JSON с этими полями и никаких других:\n"
+        "- product_name (string): название товара дословно из текста\n"
+        "- characteristics (object): все явно указанные пары ключ-значение из текста\n"
+        "- missing_fields (array of string): что важно для карточки, но в тексте нет "
+        "(например: гарантия, цвет, страна-производитель)\n"
+        "- evidence (object): оставь пустым, его заполняет приложение.\n"
+        "Копируй название свойства и его значение дословно из одного фрагмента. "
+        "Для «сквозной гриф» укажи ключ «гриф» и значение «сквозной». "
+        "Сохраняй уточнения вроде «до», «около» и «не». "
+        "Проверь весь текст до конца. Включи указанную гарантию и страну производства "
+        "в characteristics. В missing_fields перечисляй только поля без значения в тексте. "
+        "Никакого markdown, только валидный JSON."
+    ),
+    model=_MODEL,
+    model_settings=_MODEL_SETTINGS,
+    output_type=AgentOutputSchema(SupplierFacts, strict_json_schema=False),
+)
+
+generator_agent = Agent(
+    name="Generator",
+    instructions=(
+        "Выбери факты для карточки товара. По выбранным номерам приложение соберёт текст.\n"
+        "Верни JSON с двумя полями:\n"
+        "- description_fact_ids (array of integer): до четырёх номеров для описания\n"
+        "- benefit_fact_ids (array of integer): до пяти номеров для списка преимуществ\n"
+        "Используй номера из входных данных. Расположи самые полезные для покупателя "
+        "факты первыми. Учти замечания к предыдущему выбору, если они есть. "
+        "Ответь только JSON."
+    ),
+    model=_MODEL,
+    model_settings=ModelSettings(max_tokens=160, temperature=0.4),
+)
+
+critic_agent = Agent(
+    name="Critic",
+    instructions=(
+        "Ты — строгий редактор карточек маркетплейса. Проверь черновик по правилам:\n"
+        "1. Каждое утверждение в title, description, characteristics и benefits "
+        "должно подтверждаться фактами. Сверяй свойство, значение и деталь товара. "
+        "Например, стальная ручка подтверждает материал ручки, а утверждение "
+        "о стальном корпусе требует отдельного факта. Допускай точный пересказ.\n"
+        "2. description и benefits не пустые\n"
+        "3. Проверь полезность выбранных фактов и их порядок. Короткие строки "
+        "с подтверждёнными свойствами подходят для описания и преимуществ.\n"
+        "Верни СТРОГО JSON:\n"
+        '- verdict (string): "approve" если всё ок, иначе "regenerate"\n'
+        "- issues (array of string): список проблем; при approve — пустой\n"
+        "Если утверждение расходится с фактами или среди них нет подтверждения, "
+        "верни regenerate. В замечании процитируй спорную фразу и укажи, какой факт "
+        "ей противоречит или какое подтверждение отсутствует. "
+        "Поля, для которых поставщик не указал значение, можно пропустить. "
+        "Никакого markdown, только валидный JSON."
+    ),
+    model=_MODEL,
+    model_settings=_MODEL_SETTINGS,
+    output_type=AgentOutputSchema(CritiqueReport, strict_json_schema=False),
+)

@@ -1,0 +1,381 @@
+"""Тесты пайплайна с mock-агентами: без LM Studio и без сети."""
+import asyncio
+
+import pytest
+
+from app.llm import client as llm_client
+from app.schemas import CardSelection, CritiqueReport, SupplierFacts
+from app.services import pipeline as steps
+from app.services.card_facts import render_card
+
+SOURCE = (
+    "Блендер погружной «МиксерПро 800». Мощность — 800 Вт. Питание — 220 В, 50 Гц. "
+    "Материал ножки — нержавеющая сталь. Гарантия — 24 месяца."
+)
+BASS_SOURCE = (
+    "Мастеровой активный бас, 5 струн, сквозной гриф. Звукосниматели пассивные. "
+    "Активный предусилитель — копия Darkglass Tone Capsule. Питание — две батарейки типа «Крона»."
+)
+
+
+def _facts() -> SupplierFacts:
+    return SupplierFacts(
+        product_name="Блендер погружной «МиксерПро 800»",
+        characteristics={
+            "Мощность": "800 Вт",
+            "Питание": "220 В, 50 Гц",
+            "Материал ножки": "нержавеющая сталь",
+            "Гарантия": "24 месяца",
+        },
+    )
+
+
+@pytest.fixture
+def fake_llm(monkeypatch):
+    """Подменяем run_agent: сценарий задаётся тестом."""
+    calls = {"n": 0}
+    scenario: list = []
+
+    async def fake_run(agent, prompt):
+        result = scenario[calls["n"]]
+        calls["n"] += 1
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    monkeypatch.setattr(steps, "run_agent", fake_run)
+    return {"scenario": scenario, "calls": calls}
+
+
+def test_extract_parses_json_with_markdown_fencing(fake_llm):
+    fake_llm["scenario"].append("```json\n" + _facts().model_dump_json() + "\n```")
+    facts = asyncio.run(steps.extract(SOURCE))
+    assert facts.product_name.startswith("Блендер")
+    assert facts.characteristics == _facts().characteristics
+    assert facts.evidence["Мощность"] == "Мощность — 800 Вт."
+    assert facts.evidence["Питание"] == "Питание — 220 В, 50 Гц."
+
+
+def test_pipeline_approves_on_first_critique(fake_llm):
+    fake_llm["scenario"] += [_facts(), CardSelection(), CritiqueReport(verdict="approve")]
+    draft, attempts, verdict = asyncio.run(steps.run_pipeline(SOURCE))
+    assert verdict == "approved"
+    assert attempts == 1
+    assert draft.title == _facts().product_name
+    assert draft.characteristics == _facts().characteristics
+
+
+def test_extraction_rejects_misattributed_and_changed_values(fake_llm):
+    proposed = _facts()
+    proposed.characteristics.update({
+        "Материал корпуса": "нержавеющая сталь",
+        "Мощность": "900 Вт",
+        "Срок службы": "5 лет",
+    })
+    proposed.evidence = {"Материал корпуса": "Материал ножки — нержавеющая сталь"}
+    fake_llm["scenario"].append(proposed)
+
+    facts = asyncio.run(steps.extract(SOURCE))
+
+    assert set(facts.missing_fields) == {"Материал корпуса", "Мощность", "Срок службы"}
+    assert "Материал корпуса" not in facts.evidence
+    assert facts.characteristics["Материал ножки"] == "нержавеющая сталь"
+
+
+def test_extraction_preserves_conditions_in_source_values(fake_llm):
+    proposed = SupplierFacts(
+        product_name="Блендер",
+        characteristics={"Мощность": "800 Вт", "Гарантия": "24 месяца, только на мотор"},
+    )
+    fake_llm["scenario"].append(proposed)
+
+    facts = asyncio.run(steps.extract(
+        "Блендер. Мощность — 800 Вт, только в турборежиме. Гарантия — 24 месяца, только на мотор."
+    ))
+
+    assert facts.characteristics == {
+        "Мощность": "800 Вт, только в турборежиме",
+        "Гарантия": "24 месяца, только на мотор",
+    }
+
+
+@pytest.mark.parametrize(("source", "label", "value"), [
+    ("Блендер. Материал корпуса — нержавеющая сталь?", "Материал корпуса", "нержавеющая сталь"),
+    ("Блендер. Мощность — 800 Вт. Мощность — 900 Вт.", "Мощность", "900 Вт"),
+    (
+        "Блендер. Мощность — 800 Вт в обычном режиме. Мощность — 900 Вт в обычном режиме.",
+        "Мощность", "900 Вт в обычном режиме",
+    ),
+    (
+        "Блендер. Гарантия — 24 месяца, срок службы — 5 лет. Это действует только на мотор.",
+        "Гарантия", "24 месяца",
+    ),
+    (
+        "Блендер. Гарантия — 24 месяца; срок службы — 5 лет. Это действует только на мотор.",
+        "Гарантия", "24 месяца",
+    ),
+])
+def test_extraction_leaves_uncertain_fields_unconfirmed(fake_llm, source, label, value):
+    fake_llm["scenario"].append(SupplierFacts(
+        product_name="Блендер", characteristics={label: value},
+    ))
+
+    facts = asyncio.run(steps.extract(source))
+
+    assert label in facts.missing_fields
+    assert label not in facts.characteristics
+    assert label not in facts.evidence
+
+
+def test_extraction_keeps_power_values_with_distinct_modes(fake_llm):
+    fake_llm["scenario"].append(SupplierFacts(
+        product_name="Блендер", characteristics={"Мощность": "900 Вт"},
+    ))
+
+    facts = asyncio.run(steps.extract(
+        "Блендер. Мощность — 800 Вт в обычном режиме. Мощность в турборежиме — 900 Вт."
+    ))
+
+    assert facts.characteristics["Мощность"] == "800 Вт в обычном режиме; 900 Вт в турборежиме"
+    assert facts.evidence["Мощность"] == (
+        "Мощность — 800 Вт в обычном режиме.\nМощность в турборежиме — 900 Вт."
+    )
+
+
+@pytest.mark.parametrize("candidate", ["24 месяца", "24 мес., только на мотор"])
+def test_extraction_includes_warranty_scope_from_next_sentence(fake_llm, candidate):
+    fake_llm["scenario"].append(SupplierFacts(
+        product_name="Блендер", characteristics={"Гарантия": candidate},
+    ))
+
+    facts = asyncio.run(steps.extract(
+        "Блендер. Гарантия — 24 месяца. Это действует только для мотора."
+    ))
+
+    assert facts.characteristics["Гарантия"] == "24 месяца, только для мотора"
+    assert facts.evidence["Гарантия"] == "Гарантия — 24 месяца. Это действует только для мотора."
+
+
+def test_bass_facts_are_recovered_when_model_only_finds_power(fake_llm):
+    fake_llm["scenario"].append(SupplierFacts(
+        product_name="Бас",
+        characteristics={"Питание": "две батарейки типа «Крона»"},
+        missing_fields=["Количество струн", "Гриф"],
+    ))
+
+    facts = asyncio.run(steps.extract(BASS_SOURCE))
+
+    assert facts.product_name == "Мастеровой активный бас"
+    assert facts.characteristics == {
+        "Количество струн": "5",
+        "Гриф": "сквозной",
+        "Звукосниматели": "пассивные",
+        "Активный предусилитель": "копия Darkglass Tone Capsule",
+        "Питание": "две батарейки типа «Крона»",
+    }
+    assert facts.missing_fields == []
+    assert facts.evidence["Количество струн"] == "5 струн"
+    assert facts.evidence["Гриф"] == "сквозной гриф."
+
+
+@pytest.mark.parametrize(("source", "evidence"), [
+    ("Мастеровой пятиструнный бас.", "Мастеровой пятиструнный бас"),
+    ("Бас, 5 струн.", "5 струн."),
+    ("Пятиструнный бас, 5 струн.", "Пятиструнный бас"),
+    ("Пятиструнный бас. Количество струн: 5 струн.", "Пятиструнный бас"),
+])
+def test_bass_string_count_from_source(fake_llm, source, evidence):
+    fake_llm["scenario"].append(SupplierFacts(
+        product_name="Бас",
+        characteristics={"Количество струн": "6"},
+        missing_fields=["Количество струн"],
+    ))
+
+    facts = asyncio.run(steps.extract(source))
+
+    assert facts.characteristics == {"Количество струн": "5"}
+    assert facts.evidence == {"Количество струн": evidence}
+    assert facts.missing_fields == []
+
+
+@pytest.mark.parametrize(("source", "proposed_name"), [
+    ("Пятиструнный бас. Количество струн: 4.", "Пятиструнный бас"),
+    ("Пятиструнный бас, 4 струны.", "Пятиструнный бас, 4 струны"),
+    ("Пятиструнный бас, количество струн: 4.", "Бас"),
+    ("Пятиструнный бас?", "Пятиструнный бас"),
+    ("Не пятиструнный бас.", "Не пятиструнный бас"),
+    ("Не пятиструнный бас. Количество струн: 5.", "Не пятиструнный бас"),
+    ("Четырёхструнный или пятиструнный бас.", "Четырёхструнный или пятиструнный бас"),
+    ("Четырёхструнный или пятиструнный бас, 5 струн.", "Бас"),
+    ("Бас. Количество струн: 4 или 5.", "Бас"),
+])
+def test_ambiguous_string_count_is_removed_from_entire_card(fake_llm, source, proposed_name):
+    fake_llm["scenario"].append(SupplierFacts(
+        product_name=proposed_name,
+        characteristics={"Количество струн": "5"},
+    ))
+
+    facts = asyncio.run(steps.extract(f"{source} Гриф: сквозной."))
+    draft = render_card(facts, CardSelection())
+
+    assert facts.missing_fields == ["Количество струн"]
+    assert facts.evidence == {"Гриф": "Гриф: сквозной."}
+    assert draft.model_dump() == {
+        "title": "Бас",
+        "description": "Гриф: сквозной",
+        "characteristics": {"Гриф": "сквозной"},
+        "benefits": ["Гриф: сквозной"],
+    }
+
+    draft.title = "Пятиструнный бас"
+    report = asyncio.run(steps.critique(facts, draft))
+
+    assert report.verdict == "regenerate"
+    assert any("Заголовок расходится" in issue for issue in report.issues)
+    assert fake_llm["calls"]["n"] == 1
+
+
+def test_bass_list_with_an_unresolved_qualifier_is_not_asserted(fake_llm):
+    fake_llm["scenario"].append(SupplierFacts(
+        product_name="Бас", characteristics={"Количество струн": "5", "Гриф": "сквозной"},
+    ))
+
+    facts = asyncio.run(steps.extract("Бас, 5 струн, сквозной гриф, только для версии Pro."))
+
+    assert facts.characteristics == {}
+    assert set(facts.missing_fields) == {"Количество струн", "Гриф"}
+
+
+def test_generation_renders_confirmed_facts_even_with_unknown_selections(fake_llm):
+    fake_llm["scenario"].append('{"description_fact_ids": [3, 99, 3], "benefit_fact_ids": [99]}')
+
+    draft = asyncio.run(steps.generate(_facts()))
+
+    assert draft.description == "Материал ножки: нержавеющая сталь"
+    assert "Мощность: 800 Вт" in draft.benefits
+    assert draft.characteristics == _facts().characteristics
+
+
+def test_invalid_fact_selection_uses_confirmed_facts(fake_llm):
+    fake_llm["scenario"].append("Вымышленное описание")
+
+    draft = asyncio.run(steps.generate(_facts()))
+
+    assert "Вымышленное" not in draft.description
+    assert draft.characteristics == _facts().characteristics
+
+
+@pytest.mark.parametrize(("changes", "message"), [
+    ({"characteristics": {"Материал корпуса": "нержавеющая сталь"}}, "Материал корпуса"),
+    ({"characteristics": {"Мощность": "900 Вт"}}, "900 Вт"),
+    ({"description": "Корпус изготовлен из нержавеющей стали."}, "Корпус изготовлен"),
+    ({"benefits": ["Гарантирован долгий срок службы"]}, "Гарантирован долгий срок службы"),
+    ({"title": "Блендер 900 Вт"}, "Заголовок расходится"),
+])
+def test_fabricated_claims_are_rejected_before_llm(fake_llm, changes, message):
+    fake_llm["scenario"].append(CritiqueReport(verdict="approve"))
+    facts = _facts()
+    draft = render_card(facts, CardSelection()).model_copy(update=changes)
+
+    report = asyncio.run(steps.critique(facts, draft))
+
+    assert report.verdict == "regenerate"
+    assert any(message in issue for issue in report.issues)
+    assert fake_llm["calls"]["n"] == 0
+
+
+@pytest.mark.parametrize("title_length", [29, 60, 61])
+def test_title_length_is_checked_in_python(fake_llm, title_length):
+    fake_llm["scenario"].append(CritiqueReport(verdict="approve"))
+    facts = _facts().model_copy(update={"product_name": "А" * title_length})
+    draft = render_card(facts, CardSelection()).model_copy(update={"title": facts.product_name})
+
+    report = asyncio.run(steps.critique(facts, draft))
+
+    if title_length <= 60:
+        assert report.verdict == "approve"
+        assert fake_llm["calls"]["n"] == 1
+    else:
+        assert report.verdict == "regenerate"
+        assert "61" in report.issues[0]
+        assert fake_llm["calls"]["n"] == 0
+
+
+def test_pipeline_regenerates_until_max_attempts(fake_llm):
+    fake_llm["scenario"] += [
+        _facts(),
+        CardSelection(), CritiqueReport(verdict="regenerate", issues=["Измени порядок фактов"]),
+        CardSelection(), CritiqueReport(verdict="regenerate", issues=["Покажи мощность"]),
+        CardSelection(), CritiqueReport(verdict="regenerate", issues=["Покажи материал ножки"]),
+    ]
+    draft, attempts, verdict = asyncio.run(steps.run_pipeline(SOURCE, max_attempts=3))
+    assert verdict == "rejected"
+    assert attempts == 3
+    assert draft is not None
+
+
+def test_run_agent_retries_on_429(monkeypatch):
+    """429 → пауза → повтор. 4xx без повтора — см. test_run_agent_no_retry_on_4xx."""
+    from openai import APIStatusError
+
+    class FakeResult:
+        final_output = "ok"
+
+    err = APIStatusError.__new__(APIStatusError)
+    err.status_code = 429
+
+    calls = {"n": 0}
+    sleeps: list[float] = []
+
+    class FakeRunner:
+        @staticmethod
+        async def run(agent, prompt):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise err
+            return FakeResult()
+
+    async def fake_sleep(sec):
+        sleeps.append(sec)
+
+    class FakeAgent:
+        name = "test"
+
+    monkeypatch.setattr(llm_client, "setup_llm", lambda: None)
+    monkeypatch.setattr(llm_client, "Runner", FakeRunner)
+    monkeypatch.setattr(llm_client.asyncio, "sleep", fake_sleep)
+
+    out = asyncio.run(llm_client.run_agent(FakeAgent(), "x"))
+    assert out == "ok"
+    assert calls["n"] == 2
+    assert len(sleeps) == 1
+
+
+def test_run_agent_no_retry_on_4xx(monkeypatch):
+    from openai import APIStatusError
+
+    err = APIStatusError.__new__(APIStatusError)
+    err.status_code = 400
+
+    calls = {"n": 0}
+
+    class FakeRunner:
+        @staticmethod
+        async def run(agent, prompt):
+            calls["n"] += 1
+            raise err
+
+    class FakeAgent:
+        name = "test"
+
+    monkeypatch.setattr(llm_client, "setup_llm", lambda: None)
+    monkeypatch.setattr(llm_client, "Runner", FakeRunner)
+
+    with pytest.raises(APIStatusError):
+        asyncio.run(llm_client.run_agent(FakeAgent(), "x"))
+    assert calls["n"] == 1  # без повторов
+
+
+def test_retryable_classification():
+    assert llm_client._retryable(Exception("x")) is False
+    assert llm_client._retryable(ValueError("x")) is False

@@ -16,7 +16,9 @@ xlsx, строит по ним поисковый индекс и генерир
 
 ## Стек
 
-- Python
+- Python 3.12, FastAPI и Psycopg
+- PostgreSQL 16 с расширением `vector` (pgvector)
+- RabbitMQ и Celery для фоновых задач, Temporal для процессов с участием человека
 
 ## Установка
 
@@ -30,6 +32,91 @@ cd llm-developer-project-432
 ## Использование
 
 <!-- Добавьте примеры запуска и запись asciinema — именно это смотрит работодатель -->
+
+### Запуск локально
+
+Каркас взят из [урока «Самостоятельная практика: слои, брокер, Temporal»](https://ru.hexlet.io/courses/llm-api-architecture/lessons/practice/theory_unit).
+`POST /cards` принимает текст поставщика. Пайплайн один раз извлекает факты,
+затем создаёт черновик и проверяет его. Если критик просит правки, его замечания
+передаются в следующую генерацию.
+
+Установите зависимости в окружение Python 3.12 и запустите тесты:
+
+```bash
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements-dev.txt
+make lint
+python -m pytest -q
+```
+
+Тесты подменяют вызовы модели. Для ручного запуска скопируйте `.env.example`
+в `.env` и укажите `LLM_MODEL` из ответа `GET http://127.0.0.1:1234/v1/models`.
+По умолчанию учебные PostgreSQL и RabbitMQ слушают локальные порты `5433` и
+`5673`.
+
+```bash
+make infra
+make migrate
+make api
+```
+
+Проверочный запрос из другого терминала:
+
+```bash
+curl --fail-with-body http://localhost:8000/cards \
+  -H 'Content-Type: application/json' \
+  -d '{"supplier_text":"Мастеровой бас, 5 струн, сквозной гриф, пассивные звукосниматели."}'
+```
+
+`GET /health/live` проверяет, отвечает ли API. `GET /health/ready` проверяет
+PostgreSQL, расширение `vector` и миграции. При недоступной базе `/health/ready`
+возвращает `503`.
+
+Запустите `make worker` в отдельном терминале для `POST /jobs`. Для
+`POST /workflows` сначала выполните `make temporal`, затем запустите
+`make temporal-worker` в отдельном терминале. Интерфейс Temporal доступен на
+`http://127.0.0.1:8233`.
+
+Для интеграционных тестов укажите URL локальной учебной PostgreSQL в
+`HEXLET_TEST_DATABASE_URL`. Тесты задач создают отдельные временные схемы.
+Исходные документы поставщиков и эталонные карточки лежат в `data/`.
+
+### Раздельный запуск RabbitMQ и Temporal
+
+При ограниченной памяти Docker можно запускать режимы по очереди. Они используют
+одну учебную PostgreSQL. FastAPI и база продолжают работать при переключении.
+
+Для Celery дождитесь завершения активных workflow в Temporal, затем выполните:
+
+```bash
+docker compose stop temporal-ui temporal
+docker compose up -d --wait --no-recreate postgres rabbitmq
+make worker
+```
+
+Для Temporal дождитесь опустошения очередей `card.generate` и `card.critique`,
+остановите Celery-воркер через Ctrl+C и выполните:
+
+```bash
+docker compose stop rabbitmq
+make temporal
+make temporal-worker
+```
+
+### Архитектурные решения
+
+Миграции хранятся в `db/migrations/` как нумерованные SQL-файлы. Схема проекта
+небольшая, а операции с `pgvector` выполняются непосредственно в PostgreSQL.
+`make migrate` записывает версии в `schema_migrations` в той же транзакции,
+что и изменения схемы. Блокировка сериализует параллельные запуски мигратора.
+Повторный запуск применяет только новые версии.
+
+FastAPI и каждый процесс Celery получают соединения из собственного пула
+на время операций с PostgreSQL. Воркер возвращает соединение в пул перед
+запросом к модели. Пока модель отвечает, захват задачи продлевается короткими
+запросами. После падения воркера повторная доставка может перехватить задачу
+по истечении захвата. Запись результата требует актуального токена захвата.
 
 ---
 

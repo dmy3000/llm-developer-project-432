@@ -1,0 +1,37 @@
+from fastapi import APIRouter
+from fastapi.responses import JSONResponse
+from psycopg import Error
+from psycopg.errors import UndefinedTable
+from psycopg_pool import PoolTimeout
+
+from app.core.db import connection
+
+router = APIRouter(tags=["health"])
+
+
+@router.get("/health")
+@router.get("/health/live")
+def live():
+    return {"status": "ok"}
+
+
+@router.get("/health/ready")
+def ready():
+    try:
+        with connection(timeout=1) as conn:
+            row = conn.execute(
+                """
+                SELECT extversion
+                FROM pg_extension
+                WHERE extname = 'vector'
+                  AND to_regclass('jobs') IS NOT NULL
+                  AND EXISTS (SELECT 1 FROM schema_migrations WHERE version = '0002_jobs')
+                """
+            ).fetchone()
+    except UndefinedTable:
+        return JSONResponse(status_code=503, content={"status": "unavailable", "migrated": False})
+    except (Error, PoolTimeout):
+        return JSONResponse(status_code=503, content={"status": "unavailable", "database": False})
+    if row is None:
+        return JSONResponse(status_code=503, content={"status": "unavailable", "migrated": False})
+    return {"status": "ok", "vector": row[0]}
