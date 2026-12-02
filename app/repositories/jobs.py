@@ -5,7 +5,8 @@ from uuid import uuid4
 import psycopg
 from psycopg.types.json import Jsonb
 
-from app.schemas import CardDraft
+from app.schemas import CardResult
+from app.schemas.cards import read_card_result
 
 
 @dataclass(frozen=True)
@@ -49,7 +50,7 @@ def mark_dispatched(conn: psycopg.Connection, job_id: str, workflow_id: str) -> 
 
 def write_status(
     conn: psycopg.Connection, job_id: str, workflow_id: str, revision: int, status: str,
-    attempts: int, result: CardDraft | None, error: str | None,
+    attempts: int, result: CardResult | None, error: str | None,
 ) -> bool:
     updated = conn.execute(
         """
@@ -78,10 +79,8 @@ def get_job(conn: psycopg.Connection, job_id: str) -> dict | None:
     if row is None:
         return None
     stored_id, status, attempts, result, error = row
-    if isinstance(result, str):
-        result = CardDraft.model_validate_json(result)
-    elif result is not None:
-        result = CardDraft.model_validate(result)
+    if result is not None:
+        result = read_card_result(result)
     return {
         "id": stored_id,
         "status": "pending" if status == "queued" else status,

@@ -16,6 +16,7 @@ class Settings(BaseSettings):
 
     llm_timeout_s: float = Field(default=120.0, gt=0, allow_inf_nan=False)
     llm_max_retries: int = Field(default=3, ge=1)
+    card_confidence_threshold: float = Field(default=0.6, ge=0, le=1, allow_inf_nan=False)
 
 
 settings = Settings()

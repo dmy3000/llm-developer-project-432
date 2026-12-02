@@ -29,8 +29,11 @@ STRING_COUNT_VALUE = re.compile(r"(\d+)(?: (?:струна|струны|стру
 SHORT_FACTS = {
     STRING_COUNT_LABEL: re.compile(r"(\d+) (?:струна|струны|струн)", re.IGNORECASE),
     "Гриф": re.compile(r"(сквозной|вклеенный|болч[её]ный) гриф", re.IGNORECASE),
-    "Звукосниматели": re.compile(r"звукосниматели (пассивные|активные)", re.IGNORECASE),
+    "Звукосниматели": re.compile(
+        r"звукосниматели (пассивные|активные)|(пассивные|активные) звукосниматели", re.IGNORECASE
+    ),
 }
+BLENDER_NAME = re.compile(r"(?:погружной |стационарный )?блендер", re.IGNORECASE)
 BASS_NAME = re.compile(r"(?:[\w-]+ )*бас(?:-гитара)?", re.IGNORECASE)
 BASS_NOUNS = {"бас", "бас-гитара"}
 BASS_MODIFIERS = {"активный", "активная", "пассивный", "пассивная", "мастеровой", "мастеровая"}
@@ -52,6 +55,9 @@ FIELD_NAMES = {
     "питание": "Питание",
     "гарантия": "Гарантия",
     "мощность": "Мощность",
+    "модель": "Модель",
+    "количество скоростей": "Количество скоростей",
+    "материал ножки": "Материал ножки",
 }
 BASS_FIELDS = {STRING_COUNT_KEY, "гриф", "звукосниматели", "активный предусилитель", "питание"}
 
@@ -91,7 +97,7 @@ def _split_mode(text: str) -> tuple[str, str, str]:
 def _short_fact(text: str) -> tuple[str, str] | None:
     for label, pattern in SHORT_FACTS.items():
         if match := pattern.fullmatch(text):
-            return label, match[1]
+            return label, next(value for value in match.groups() if value is not None)
     return None
 
 
@@ -280,10 +286,14 @@ def verify_source_facts(supplier_text: str, candidates: SupplierFacts) -> Suppli
         else:
             missing.append(label)
 
+    blender_name = next(
+        (_statement(clause) for clause in clauses if "?" not in clause and BLENDER_NAME.fullmatch(_statement(clause))),
+        "",
+    )
     name = next(
         (_statement(clause) for clause in clauses
          if "?" not in clause and _statement(clause) == _normalize(candidates.product_name)),
-        bass_name or DEFAULT_TITLE,
+        bass_name or blender_name or DEFAULT_TITLE,
     )
     verified_labels = {_field_key(label) for label in characteristics}
     if bass_name and STRING_COUNT_KEY in labels and STRING_COUNT_KEY not in verified_labels:

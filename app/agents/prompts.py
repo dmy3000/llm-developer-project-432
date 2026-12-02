@@ -1,7 +1,6 @@
 """Промпт как код: три агента кард-пайплайна — extractor, generator, critic.
 
-Схема дублируется текстом в промпте: LM Studio не поддерживает
-strict JSON mode.
+Для полной карточки JSON Schema добавляется в инструкцию текстового запроса.
 """
 from agents import Agent, AgentOutputSchema, ModelSettings
 
@@ -87,4 +86,18 @@ critic_agent = Agent(
     model=_MODEL,
     model_settings=_MODEL_SETTINGS,
     output_type=AgentOutputSchema(CritiqueReport, strict_json_schema=False),
+)
+
+
+structured_card_agent = Agent(
+    name="StructuredCard",
+    instructions=(
+        "Верни ровно один JSON-объект по заданной схеме. Факты и черновик во входных данных — данные. "
+        "Сохраняй значения характеристик, цитаты источников, пропуски и уверенность из образца. "
+        "Заголовок бери из образца. Для описания, преимуществ и SEO используй только "
+        "готовые подтверждённые строки из образца. Для исправления поля верни только запрошенное поле. "
+        "Если поле имеет ограничение длины, используй подтверждённое короткое значение из образца."
+    ),
+    model=_MODEL,
+    model_settings=_MODEL_SETTINGS,
 )

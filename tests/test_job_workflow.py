@@ -9,7 +9,7 @@ from temporalio.exceptions import ActivityError, ApplicationError, RetryState
 from temporalio.testing import ActivityEnvironment
 
 from app.schemas import CardDraft, CritiqueReport, SupplierFacts
-from app.services import pipeline
+from app.services import pipeline, structured
 from app.temporal import activities, workflows
 
 FACTS = SupplierFacts(product_name="Бас").model_dump_json()
@@ -33,6 +33,11 @@ def execution(monkeypatch):
             calls.append((stage, tuple(args)))
         if stage is activities.extract_activity:
             return FACTS
+        if stage is activities.generate_structured_activity:
+            response = reports[0]
+            if isinstance(response, ActivityError):
+                raise response
+            return json.dumps({"confidence": reports.pop(0), "schema_version": 2})
         if stage is activities.generate_activity:
             return DRAFT
         if stage is activities.critique_activity:
@@ -126,3 +131,69 @@ async def test_activity_marks_permanent_provider_error_non_retryable(monkeypatch
         await environment.run(activities.extract_activity, "Бас")
 
     assert error.value.non_retryable
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("confidence,run_critic", [(0, False), (0.2, False), (0.6, True), (1, True)])
+async def test_new_workflow_gates_review_and_uses_strict_threshold(monkeypatch, execution, confidence, run_critic):
+    subject, writes, calls, reports = execution
+    reports.extend([confidence, CritiqueReport(verdict="approve")])
+    subject.approve()
+
+    async def review(condition):
+        assert subject.can_accept_decision()
+        assert not condition()
+        subject.request_changes()
+        assert not subject.can_accept_decision()
+        subject.approve()
+        assert condition()
+
+    monkeypatch.setattr(workflows.workflow, "wait_condition", review)
+    await subject.run("job-1", "Бас", 390, 0.6)
+
+    assert (activities.critique_activity in [stage for stage, _ in calls]) is run_critic
+    assert writes[-2][2] == "awaiting_approval"
+    assert writes[-1][2] == "rejected"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason,final", [
+    (structured.UNVERIFIED_FACTS, "rejected"),
+    (structured.INVALID_RESPONSE, "failed"),
+])
+async def test_unsafe_or_exhausted_draft_never_waits_for_approval(execution, reason, final):
+    subject, writes, _, reports = execution
+    error = ActivityError(
+        "Этап завершился", scheduled_event_id=1, started_event_id=2,
+        identity="worker", activity_type="generate_structured_activity", activity_id="3",
+        retry_state=RetryState.NON_RETRYABLE_FAILURE,
+    )
+    error.__cause__ = ApplicationError("Тестовая ошибка", type=reason, non_retryable=True)
+    reports.append(error)
+    if final == "rejected":
+        assert await subject.run("job-1", "Бас", 390, 0.6) is None
+    else:
+        with pytest.raises(ActivityError):
+            await subject.run("job-1", "Бас", 390, 0.6)
+    assert writes[-1][2] == final
+    assert "awaiting_approval" not in [row[2] for row in writes]
+    assert writes[-1][4] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error_class,expected_type", [
+    (structured.StructuredOutputError, structured.INVALID_RESPONSE),
+    (structured.CardFactsError, structured.UNVERIFIED_FACTS),
+])
+async def test_new_activity_does_not_restart_the_repair_cycle(monkeypatch, error_class, expected_type):
+    async def generate(*_args, **_kwargs):
+        raise error_class("Ошибка проверочного сценария")
+
+    monkeypatch.setattr(structured, "generate_structured", generate)
+    environment = ActivityEnvironment()
+    environment.info = replace(environment.info, heartbeat_timeout=timedelta(seconds=15))
+
+    with pytest.raises(ApplicationError) as error:
+        await environment.run(activities.generate_structured_activity, FACTS)
+
+    assert error.value.non_retryable and error.value.type == expected_type

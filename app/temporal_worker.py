@@ -11,6 +11,7 @@ from app.temporal.activities import (
     critique_activity,
     extract_activity,
     generate_activity,
+    generate_structured_activity,
     write_job_status,
 )
 from app.temporal.client import connect
@@ -29,7 +30,10 @@ async def main():
                 client,
                 task_queue=settings.temporal_task_queue,
                 workflows=[CardWorkflow, JobCardWorkflow],
-                activities=[extract_activity, generate_activity, critique_activity, write_job_status],
+                activities=[
+                    extract_activity, generate_activity, generate_structured_activity, critique_activity,
+                    write_job_status,
+                ],
                 activity_executor=executor,
                 max_concurrent_activities=4,
             )

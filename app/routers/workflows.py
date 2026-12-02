@@ -6,7 +6,8 @@ from temporalio.client import Client, WorkflowExecutionStatus
 from temporalio.service import RPCError, RPCStatusCode
 
 from app.core.config import settings
-from app.schemas import CardDraft, JobIn
+from app.schemas import CardResult, JobIn
+from app.schemas.cards import read_card_result
 from app.temporal.client import RPC_TIMEOUT, connect
 
 router = APIRouter(tags=["workflows"])
@@ -60,7 +61,10 @@ async def workflow_status(wf_id: str):
 async def _signal(wf_id: str, signal: str):
     try:
         client = await _client()
-        await client.get_workflow_handle(wf_id).signal(signal, rpc_timeout=RPC_TIMEOUT)
+        handle = client.get_workflow_handle(wf_id)
+        if wf_id.startswith("card-job-") and not await handle.query("can_accept_decision", rpc_timeout=RPC_TIMEOUT):
+            raise HTTPException(409, "Процесс сейчас не ожидает решения по карточке")
+        await handle.signal(signal, rpc_timeout=RPC_TIMEOUT)
     except RPCError as error:
         raise _http_error(error) from error
     return {"id": wf_id, "signal": signal}
@@ -76,11 +80,11 @@ async def request_changes(wf_id: str):
     return await _signal(wf_id, "request_changes")
 
 
-@router.get("/workflows/{wf_id}/result", response_model=CardDraft)
+@router.get("/workflows/{wf_id}/result", response_model=CardResult)
 async def workflow_result(wf_id: str):
     try:
         client = await _client()
-        handle = client.get_workflow_handle(wf_id, result_type=str)
+        handle = client.get_workflow_handle(wf_id)
         description = await handle.describe(rpc_timeout=RPC_TIMEOUT)
         if description.status == WorkflowExecutionStatus.RUNNING:
             raise HTTPException(409, "Процесс ещё выполняется")
@@ -89,4 +93,6 @@ async def workflow_result(wf_id: str):
         result = await handle.result(follow_runs=False, rpc_timeout=RPC_TIMEOUT)
     except RPCError as error:
         raise _http_error(error) from error
-    return CardDraft.model_validate_json(result)
+    if result is None:
+        raise HTTPException(409, "Процесс завершился без карточки")
+    return read_card_result(result)

@@ -5,6 +5,7 @@ retry-политика, таймаут, различие ошибок 429/5xx/4x
 Сервисы вызывают run_agent() и не знают про провайдера.
 """
 import asyncio
+import json
 import random
 
 from agents import (
@@ -16,6 +17,7 @@ from agents import (
 )
 from openai import APIConnectionError, APIStatusError, APITimeoutError, AsyncOpenAI
 
+from app.agents.prompts import structured_card_agent
 from app.core.config import settings
 from app.core.logging import get_logger
 
@@ -82,3 +84,13 @@ async def run_agent(agent: Agent, prompt: str):
             delay = min(2**attempt * 0.5, 8.0) * (1 + random.random() * 0.25)
             log.warning("llm_call_retry", delay_s=delay, **details)
             await asyncio.sleep(delay)
+
+
+async def run_structured(prompt: str, schema: dict, deadline: float) -> str | None:
+    # Полная схема не работает в строгом режиме текущего рантайма LM Studio.
+    prompt = (
+        f"JSON Schema описывает структуру. Значения из метаданных схемы в ответ не копируй.\n"
+        f"{json.dumps(schema, ensure_ascii=False)}\n\n{prompt}"
+    )
+    async with asyncio.timeout_at(deadline):
+        return await run_agent(structured_card_agent, prompt)

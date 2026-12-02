@@ -21,7 +21,8 @@ async def start_job_workflow(job_id: str, workflow_id: str, supplier_text: str) 
     model_budget = ceil((settings.llm_timeout_s + 10) * settings.llm_max_retries)
     try:
         await client.start_workflow(
-            "JobCardWorkflow", args=[job_id, supplier_text, model_budget], id=workflow_id,
+            "JobCardWorkflow", args=[job_id, supplier_text, model_budget, settings.card_confidence_threshold],
+            id=workflow_id,
             task_queue=settings.temporal_task_queue, rpc_timeout=RPC_TIMEOUT,
             id_conflict_policy=WorkflowIDConflictPolicy.USE_EXISTING,
             id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE,

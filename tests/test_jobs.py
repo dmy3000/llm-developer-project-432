@@ -20,7 +20,8 @@ from app.core.db import close_pool, connection, pool
 from app.core.migrate import MIGRATIONS_DIR, apply_migrations
 from app.repositories import jobs as jobs_repo
 from app.routers import health, jobs
-from app.schemas import CardDraft
+from app.schemas import CardDraft, SupplierFacts
+from app.services.structured import build_card
 from app.temporal import client as temporal_client
 
 
@@ -188,6 +189,17 @@ def test_legacy_unfinished_job_does_not_claim_successful_dispatch(client, fake_t
     response = client.post("/jobs", json={"supplier_text": "Бас"}, headers={"Idempotency-Key": "old"})
     assert response.status_code == 409
     assert client.get("/jobs/old").json()["status"] == "pending"
+
+
+def test_new_postgres_result_round_trips_structured_fields(client):
+    card = build_card(SupplierFacts(product_name="Бас"))
+    with connection() as conn:
+        job = jobs_repo.create_job(conn, "Бас", None)
+        assert jobs_repo.write_status(conn, job.id, job.workflow_id, 3, "awaiting_approval", 1, card, None)
+
+    response = client.get(f"/jobs/{job.id}")
+    assert response.status_code == 200
+    assert response.json()["result"] == card.model_dump()
 
 
 def test_duplicate_and_late_status_writes_preserve_round_and_final_state(client):

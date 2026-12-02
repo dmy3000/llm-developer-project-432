@@ -8,7 +8,8 @@ from temporalio.client import WorkflowExecutionStatus, WorkflowHandle
 from temporalio.service import RPCError, RPCStatusCode
 
 from app.routers import workflows
-from app.schemas import CardDraft
+from app.schemas import CardDraft, SupplierFacts
+from app.services.structured import build_card
 
 
 @pytest.fixture
@@ -43,6 +44,30 @@ def test_completed_workflow_returns_card_draft(api):
 
     assert response.status_code == 200
     assert response.json() == draft.model_dump()
+
+
+def test_completed_workflow_returns_structured_card(api):
+    client, handle = api
+    draft = build_card(SupplierFacts(product_name="Бас"))
+    handle.describe.return_value = SimpleNamespace(status=WorkflowExecutionStatus.COMPLETED)
+    handle.result.return_value = draft.model_dump_json()
+
+    response = client.get("/workflows/card-job-test/result")
+
+    assert response.status_code == 200 and response.json() == draft.model_dump()
+
+
+def test_approval_is_rejected_before_review_and_dispatched_when_allowed(api):
+    client, handle = api
+    handle.query.side_effect = [False, True]
+
+    early = client.post("/workflows/card-job-test/approve")
+    assert early.status_code == 409
+    handle.signal.assert_not_awaited()
+
+    reviewed = client.post("/workflows/card-job-test/approve")
+    assert reviewed.status_code == 200
+    assert handle.signal.await_args.args == ("approve",)
 
 
 @pytest.mark.parametrize("rpc_status, http_status", [

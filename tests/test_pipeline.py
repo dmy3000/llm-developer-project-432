@@ -235,6 +235,35 @@ def test_ambiguous_string_count_is_removed_from_entire_card(fake_llm, source, pr
     assert fake_llm["calls"]["n"] == 1
 
 
+@pytest.mark.parametrize(("source", "expected"), [
+    ("Бас. Пассивные звукосниматели.", "пассивные"),
+    ("Бас, 5 струн, пассивные звукосниматели.", "пассивные"),
+    ("Бас. Звукосниматели пассивные.", "пассивные"),
+    ("Бас. Пассивные звукосниматели?", None),
+    ("Бас. Пассивные звукосниматели. Звукосниматели активные.", None),
+])
+def test_pickup_type_comes_from_confirmed_source(fake_llm, source, expected):
+    fake_llm["scenario"].append(SupplierFacts(product_name="Бас"))
+
+    facts = asyncio.run(steps.extract(source))
+
+    value = facts.characteristics.get("Звукосниматели")
+    assert (value.casefold() if value else None) == expected
+    assert ("Звукосниматели" in facts.evidence) == (expected is not None)
+
+
+def test_blender_heading_and_model_survive_missing_extractor_fields(fake_llm):
+    fake_llm["scenario"].append(SupplierFacts(product_name="МиксерПро 800"))
+
+    facts = asyncio.run(steps.extract(
+        "Погружной блендер. Модель — МиксерПро 800. Мощность — 800 Вт. Гарантия — 24 месяца."
+    ))
+
+    assert facts.product_name == "Погружной блендер"
+    assert facts.characteristics == {"Модель": "МиксерПро 800", "Мощность": "800 Вт", "Гарантия": "24 месяца"}
+    assert facts.evidence["Модель"] == "Модель — МиксерПро 800."
+
+
 def test_bass_list_with_an_unresolved_qualifier_is_not_asserted(fake_llm):
     fake_llm["scenario"].append(SupplierFacts(
         product_name="Бас", characteristics={"Количество струн": "5", "Гриф": "сквозной"},
