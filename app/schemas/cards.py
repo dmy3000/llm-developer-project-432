@@ -13,6 +13,7 @@ from pydantic import (
 )
 
 MAX_TITLE_LENGTH = 60
+PRODUCT_TITLE_FIELD = "Название товара"
 NonBlank = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_TITLE_LENGTH)]
 
@@ -73,16 +74,19 @@ class StructuredCard(CardDraft):
 
     @model_validator(mode="after")
     def validate_fields(self) -> "StructuredCard":
+        self._validate_characteristic_sources([source.field for source in self.sources])
+        return self
+
+    def _validate_characteristic_sources(self, source_fields: list[str]) -> None:
         characteristics = [field_key(field) for field in self.characteristics]
         missing = [field_key(field) for field in self.missing_fields]
-        sources = [field_key(source.field) for source in self.sources]
+        sources = [field_key(field) for field in source_fields]
         if len(set(characteristics)) != len(characteristics) or len(set(missing)) != len(missing):
             raise ValueError("Названия характеристик и пропусков должны быть уникальны")
         if set(characteristics) & set(missing):
             raise ValueError("Подтверждённое поле не может одновременно быть пропуском")
         if set(sources) != set(characteristics) or len(sources) != len(characteristics):
             raise ValueError("У каждой подтверждённой характеристики должна быть одна цитата источника")
-        return self
 
 
 class TitleRepair(BaseModel):
@@ -91,7 +95,34 @@ class TitleRepair(BaseModel):
     title: Title
 
 
+class FragmentReference(SourceReference):
+    fragment_id: NonBlank
+    document_id: NonBlank
+    filename: NonBlank
+    page: int = Field(ge=1)
+    page_kind: Literal["physical", "logical"]
+    section: NonBlank
+    location: dict[str, int | str]
+
+
+class DocumentCard(StructuredCard):
+    schema_version: Literal[3]
+    sources: list[FragmentReference]
+
+    @model_validator(mode="after")
+    def validate_fields(self) -> "DocumentCard":
+        titles = [source for source in self.sources if source.field == PRODUCT_TITLE_FIELD]
+        if len(titles) != 1 or any(field_key(key) == field_key(PRODUCT_TITLE_FIELD) for key in self.characteristics):
+            raise ValueError("Карточке требуется один источник названия товара")
+        self._validate_characteristic_sources(
+            [source.field for source in self.sources if source.field != PRODUCT_TITLE_FIELD],
+        )
+        return self
+
+
 def _result_version(value: object) -> str:
+    if isinstance(value, DocumentCard) or (isinstance(value, dict) and value.get("schema_version") == 3):
+        return "document"
     if isinstance(value, StructuredCard) or (
         isinstance(value, dict) and {"schema_version", "seo", "sources", "missing_fields", "confidence"} & value.keys()
     ):
@@ -100,7 +131,9 @@ def _result_version(value: object) -> str:
 
 
 CardResult = Annotated[
-    Annotated[StructuredCard, Tag("structured")] | Annotated[CardDraft, Tag("legacy")],
+    Annotated[DocumentCard, Tag("document")]
+    | Annotated[StructuredCard, Tag("structured")]
+    | Annotated[CardDraft, Tag("legacy")],
     Discriminator(_result_version),
 ]
 _card_result_adapter = TypeAdapter(CardResult)

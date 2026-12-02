@@ -17,6 +17,7 @@ _FILTER = sql.SQL("""
     FROM document_fragments f JOIN documents d ON d.id = f.document_id
     WHERE d.status = 'indexed'
       AND (%(document_id)s::text IS NULL OR f.document_id = %(document_id)s)
+      AND (%(document_ids)s::text[] IS NULL OR f.document_id = ANY(%(document_ids)s))
       AND (%(article)s::text IS NULL OR upper(f.article) = upper(%(article)s))
       AND (%(brand)s::text IS NULL OR upper(f.brand) = upper(%(brand)s))
 """)
@@ -96,6 +97,7 @@ class Filters:
     document_id: str | None = None
     brand: str | None = None
     article: str | None = None
+    document_ids: tuple[str, ...] | None = None
 
 
 def vector_parameter(values: list[float]) -> str:
@@ -174,6 +176,7 @@ def write_batch(
 def _params(filters: Filters, limit: int) -> dict:
     return {
         "document_id": filters.document_id, "brand": filters.brand, "article": filters.article,
+        "document_ids": list(filters.document_ids) if filters.document_ids is not None else None,
         "limit": limit, "candidate_limit": min(max(limit * 4, 20), 200),
         "semantic_threshold": settings.search_semantic_threshold,
         "keyword_threshold": settings.search_keyword_threshold,
@@ -181,12 +184,38 @@ def _params(filters: Filters, limit: int) -> dict:
 
 
 def _needs_exact_search(conn: Connection, model: str, filters: Filters) -> bool:
-    if any((filters.document_id, filters.brand, filters.article)):
+    if filters.document_ids is not None or any((filters.document_id, filters.brand, filters.article)):
         return True
     return conn.execute(
         "SELECT EXISTS (SELECT 1 FROM document_fragments WHERE embedding_model <> %s)",
         (model,),
     ).fetchone()[0]
+
+
+def document_articles(conn: Connection, document_ids: list[str]) -> list[str]:
+    return [row[0] for row in conn.execute(
+        """
+        SELECT DISTINCT f.article FROM document_fragments f JOIN documents d ON d.id = f.document_id
+        WHERE d.status = 'indexed' AND f.document_id = ANY(%s) AND f.article IS NOT NULL AND f.article <> ''
+        ORDER BY f.article
+        """,
+        (document_ids,),
+    )]
+
+
+def source_contents(
+    conn: Connection, document_ids: list[str], fragment_ids: list[str], article: str | None = None,
+) -> dict[str, str]:
+    return dict(conn.execute(
+        """
+        SELECT f.document_id || ':' || f.ordinal AS fragment_id, f.content
+        FROM document_fragments f JOIN documents d ON d.id = f.document_id
+        WHERE d.status = 'indexed' AND f.document_id = ANY(%s)
+          AND f.document_id || ':' || f.ordinal = ANY(%s)
+          AND (%s::text IS NULL OR upper(f.article) = upper(%s))
+        """,
+        (document_ids, fragment_ids, article, article),
+    ))
 
 
 def _search(conn: Connection, query: sql.Composable, params: dict) -> list[SearchHit]:

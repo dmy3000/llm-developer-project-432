@@ -30,16 +30,47 @@ def reserve(conn: Connection, filename: str, kind: DocumentFormat, data: bytes) 
 
 
 def get(conn: Connection, document_id: str) -> DocumentOut | None:
+    return next(iter(get_many(conn, [document_id])), None)
+
+
+def get_many(conn: Connection, document_ids: list[str]) -> list[DocumentOut]:
     with conn.cursor(row_factory=dict_row) as cursor:
-        row = cursor.execute(
+        rows = cursor.execute(
             """
             SELECT id, filename, status, error,
                    (SELECT count(*) FROM document_fragments WHERE document_id = documents.id) AS fragment_count
-            FROM documents WHERE id = %s
+            FROM documents WHERE id = ANY(%s) ORDER BY id
             """,
-            (document_id,),
-        ).fetchone()
-    return DocumentOut.model_validate(row) if row is not None else None
+            (document_ids,),
+        ).fetchall()
+    return [DocumentOut.model_validate(row) for row in rows]
+
+
+def search_headings(conn: Connection, document_ids: list[str]) -> list[str]:
+    rows = conn.execute(
+        """
+        SELECT d.filename, f.section, left(f.content, 180)
+        FROM document_fragments f JOIN documents d ON d.id = f.document_id
+        WHERE d.status = 'indexed' AND d.id = ANY(%s) AND f.ordinal <= 2
+        ORDER BY d.filename, d.id, f.ordinal
+        """,
+        (document_ids,),
+    )
+    return list(dict.fromkeys(
+        " ".join(dict.fromkeys((filename.rsplit(".", 1)[0].replace("_", " "), section, excerpt)))
+        for filename, section, excerpt in rows
+    ))
+
+
+def matching_word_forms(conn: Connection, values: list[str], quotes: list[str]) -> list[bool]:
+    return [row[0] for row in conn.execute(
+        """
+        SELECT to_tsvector('russian', quote) @@ phraseto_tsquery('russian', value)
+        FROM unnest(%s::text[], %s::text[]) WITH ORDINALITY AS pairs(value, quote, position)
+        ORDER BY position
+        """,
+        (values, quotes),
+    )]
 
 
 def start_processing(conn: Connection, document_id: str) -> tuple[DocumentFormat, bytes] | None:

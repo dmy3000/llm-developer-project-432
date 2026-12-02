@@ -44,3 +44,17 @@ async def start_document_workflow(document_id: str) -> None:
     except WorkflowAlreadyStartedError:
         # При повторной загрузке мог уже завершиться прежний процесс с этим ID.
         return
+
+
+async def start_document_card_workflow(job_id: str, workflow_id: str, document_ids: list[str], hint: str | None) -> None:
+    client = await connect()
+    model_budget = ceil((settings.llm_timeout_s + 10) * settings.llm_max_retries)
+    try:
+        await client.start_workflow(
+            "DocumentCardWorkflow", args=[job_id, document_ids, hint, model_budget],
+            id=workflow_id, task_queue=settings.temporal_task_queue, rpc_timeout=RPC_TIMEOUT,
+            id_conflict_policy=WorkflowIDConflictPolicy.USE_EXISTING,
+            id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE,
+        )
+    except WorkflowAlreadyStartedError:
+        return

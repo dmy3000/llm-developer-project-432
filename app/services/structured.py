@@ -36,16 +36,19 @@ class CardFactsError(ValueError):
     """Ответ расходится с подтверждёнными данными."""
 
 
+def product_profile(product_name: str) -> tuple[str, ...]:
+    if re.search(r"\bбас(?:-гитара)?\b", product_name, re.IGNORECASE):
+        return BASS_FIELDS
+    if re.search(r"\bблендер\b", product_name, re.IGNORECASE):
+        return BLENDER_FIELDS
+    return GENERAL_FIELDS
+
+
 def build_card(facts: SupplierFacts) -> StructuredCard:
     characteristics = {key: value for key, value in facts.characteristics.items() if facts.evidence.get(key)}
     confirmed = facts.model_copy(update={"characteristics": characteristics})
     draft = render_card(confirmed, CardSelection())
-    if re.search(r"\bбас(?:-гитара)?\b", facts.product_name, re.IGNORECASE):
-        profile = BASS_FIELDS
-    elif re.search(r"\bблендер\b", facts.product_name, re.IGNORECASE):
-        profile = BLENDER_FIELDS
-    else:
-        profile = GENERAL_FIELDS
+    profile = product_profile(facts.product_name)
     known = {field_key(key) for key in characteristics}
     missing = [key for key in profile if field_key(key) not in known]
     return StructuredCard(

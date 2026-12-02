@@ -34,6 +34,8 @@ def ready():
                   AND EXISTS (SELECT 1 FROM schema_migrations WHERE version = '0005_fragment_search')
                   AND to_regclass(format('%I.embedding_revision', current_schema())) IS NOT NULL
                   AND EXISTS (SELECT 1 FROM schema_migrations WHERE version = '0006_embedding_revision')
+                  AND EXISTS (SELECT 1 FROM schema_migrations WHERE version = '0007_document_jobs')
+                  AND EXISTS (SELECT 1 FROM schema_migrations WHERE version = '0008_document_decisions')
                 """
             ).fetchone()
     except UndefinedTable:

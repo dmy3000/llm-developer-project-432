@@ -19,6 +19,15 @@ from app.temporal.document_activities import (
     fail_document_activity,
     process_document_activity,
 )
+from app.temporal.document_card_activities import (
+    check_document_card_activity,
+    document_card_inputs_ready,
+    find_document_card_sources,
+    generate_document_card_activity,
+    index_document_card_inputs,
+    persist_document_card_decision,
+)
+from app.temporal.document_card_workflow import DocumentCardWorkflow
 from app.temporal.document_workflow import DocumentWorkflow
 from app.temporal.embedding_activity import index_document_activity
 from app.temporal.workflows import CardWorkflow, JobCardWorkflow
@@ -35,10 +44,13 @@ async def main():
             worker = Worker(
                 client,
                 task_queue=settings.temporal_task_queue,
-                workflows=[CardWorkflow, JobCardWorkflow, DocumentWorkflow],
+                workflows=[CardWorkflow, JobCardWorkflow, DocumentWorkflow, DocumentCardWorkflow],
                 activities=[
                     extract_activity, generate_activity, generate_structured_activity, critique_activity,
                     write_job_status, process_document_activity, fail_document_activity, index_document_activity,
+                    document_card_inputs_ready, index_document_card_inputs, find_document_card_sources,
+                    generate_document_card_activity, check_document_card_activity,
+                    persist_document_card_decision,
                 ],
                 activity_executor=executor,
                 max_concurrent_activities=4,

@@ -65,7 +65,7 @@ def test_revision_migration_preserves_existing_vectors(database, tmp_path, model
             )
         select = "SELECT document_id, content, embedding, embedding_model FROM document_fragments ORDER BY document_id"
         before = conn.execute(select).fetchall()
-    assert apply_migrations(database) == ["0006_embedding_revision"]
+    assert apply_migrations(database) == ["0006_embedding_revision", "0007_document_jobs", "0008_document_decisions"]
     assert apply_migrations(database) == []
     with connection() as conn:
         assert conn.execute(select).fetchall() == before
