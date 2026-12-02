@@ -8,9 +8,9 @@ from app.services.documents.processing import process_document
 
 
 @activity.defn
-def process_document_activity(document_id: str) -> None:
+def process_document_activity(document_id: str) -> bool:
     try:
-        process_document(document_id)
+        return process_document(document_id)
     except LookupError as error:
         raise ApplicationError(str(error), non_retryable=True) from None
 

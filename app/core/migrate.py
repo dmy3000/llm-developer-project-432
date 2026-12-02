@@ -16,7 +16,9 @@ def apply_migrations(database_url: str, directory: Path = MIGRATIONS_DIR) -> lis
     applied = []
     with psycopg.connect(database_url) as conn:
         conn.execute("SELECT pg_advisory_xact_lock(hashtext('card_pipeline_migrations'))")
-        exists = conn.execute("SELECT to_regclass('schema_migrations') IS NOT NULL").fetchone()
+        exists = conn.execute(
+            "SELECT to_regclass(format('%I.schema_migrations', current_schema())) IS NOT NULL"
+        ).fetchone()
         versions = set()
         if exists[0]:
             versions = {row[0] for row in conn.execute("SELECT version FROM schema_migrations")}

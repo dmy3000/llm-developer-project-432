@@ -5,11 +5,12 @@ from app.services.documents.common import DocumentError
 from app.services.documents.parsing import parse_document
 
 
-def process_document(document_id: str) -> None:
+def process_document(document_id: str) -> bool:
     with connection() as conn:
         source = documents.start_processing(conn, document_id)
-    if source is None:
-        return
+        if source is None:
+            current = documents.get(conn, document_id)
+            return current is not None and current.status == "indexed"
 
     kind, data = source
     try:
@@ -17,7 +18,8 @@ def process_document(document_id: str) -> None:
     except DocumentError as error:
         with connection() as conn:
             documents.record_error(conn, document_id, "rejected", str(error))
-        return
+        return False
 
     with connection() as conn:
         documents.publish(conn, document_id, fragments)
+    return True

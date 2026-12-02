@@ -24,7 +24,7 @@ def database(monkeypatch):
     with psycopg.connect(database_url, autocommit=True) as conn:
         conn.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
         try:
-            url = make_conninfo(database_url, options=f"-c search_path={schema}")
+            url = make_conninfo(database_url, options=f"-c search_path={schema},public")
             monkeypatch.setattr(settings, "database_url", url)
             yield url
         finally:

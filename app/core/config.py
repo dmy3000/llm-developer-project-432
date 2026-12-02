@@ -1,3 +1,5 @@
+from pathlib import Path
+
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -12,6 +14,16 @@ class Settings(BaseSettings):
     database_url: str = "postgresql://card:card@127.0.0.1:5433/card"
 
     document_max_bytes: int = Field(default=10 * 1024 * 1024, gt=0)
+
+    embedding_model_id: str = "intfloat/multilingual-e5-small"
+    embedding_revision: str = Field(
+        default="614241f622f53c4eeff9890bdc4f31cfecc418b3", pattern=r"^[0-9a-f]{40}$",
+    )
+    embedding_cache_dir: Path = Path(".models")
+    embedding_dimensions: int = Field(default=384, gt=0)
+    embedding_batch_size: int = Field(default=8, ge=1, le=64)
+    search_semantic_threshold: float = Field(default=0.83, ge=-1, le=1, allow_inf_nan=False)
+    search_keyword_threshold: float = Field(default=0.01, ge=0, allow_inf_nan=False)
 
     temporal_host: str = "localhost:7233"
     temporal_task_queue: str = "card-queue"

@@ -215,7 +215,13 @@ def test_readiness_distinguishes_schema_versions(database, tmp_path):
                 "INSERT INTO jobs (id, status, payload, result) VALUES ('before-documents', 'approved', '{}', %s)",
                 (Jsonb(old_card),),
             )
-        assert apply_migrations(database) == ["0004_documents"]
+        copyfile(MIGRATIONS_DIR / "0004_documents.sql", tmp_path / "0004_documents.sql")
+        assert apply_migrations(database, tmp_path) == ["0004_documents"]
+        assert http.get("/health/ready").status_code == 503
+        copyfile(MIGRATIONS_DIR / "0005_fragment_search.sql", tmp_path / "0005_fragment_search.sql")
+        assert apply_migrations(database, tmp_path) == ["0005_fragment_search"]
+        assert http.get("/health/ready").status_code == 503
+        assert apply_migrations(database) == ["0006_embedding_revision"]
         assert apply_migrations(database) == []
         assert http.get("/health/ready").status_code == 200
         assert http.get("/jobs/before-documents").json()["result"] == old_card

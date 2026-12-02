@@ -20,6 +20,7 @@ from app.temporal.document_activities import (
     process_document_activity,
 )
 from app.temporal.document_workflow import DocumentWorkflow
+from app.temporal.embedding_activity import index_document_activity
 from app.temporal.workflows import CardWorkflow, JobCardWorkflow
 
 log = get_logger(__name__)
@@ -37,7 +38,7 @@ async def main():
                 workflows=[CardWorkflow, JobCardWorkflow, DocumentWorkflow],
                 activities=[
                     extract_activity, generate_activity, generate_structured_activity, critique_activity,
-                    write_job_status, process_document_activity, fail_document_activity,
+                    write_job_status, process_document_activity, fail_document_activity, index_document_activity,
                 ],
                 activity_executor=executor,
                 max_concurrent_activities=4,

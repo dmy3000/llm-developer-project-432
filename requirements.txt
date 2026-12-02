@@ -12,3 +12,7 @@ python-multipart>=0.0.22,<1
 openpyxl>=3.1,<4
 python-docx>=1.2,<2
 pypdf>=6,<7
+onnxruntime>=1.20,<2
+numpy>=1.26,<3
+tokenizers>=0.21,<1
+huggingface-hub>=0.30,<2

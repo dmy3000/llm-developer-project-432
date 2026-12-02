@@ -24,12 +24,16 @@ def ready():
                 SELECT extversion
                 FROM pg_extension
                 WHERE extname = 'vector'
-                  AND to_regclass('jobs') IS NOT NULL
+                  AND to_regclass(format('%I.schema_migrations', current_schema())) IS NOT NULL
+                  AND to_regclass(format('%I.jobs', current_schema())) IS NOT NULL
                   AND EXISTS (SELECT 1 FROM schema_migrations WHERE version = '0002_jobs')
                   AND EXISTS (SELECT 1 FROM schema_migrations WHERE version = '0003_job_workflows')
-                  AND to_regclass('documents') IS NOT NULL
-                  AND to_regclass('document_fragments') IS NOT NULL
+                  AND to_regclass(format('%I.documents', current_schema())) IS NOT NULL
+                  AND to_regclass(format('%I.document_fragments', current_schema())) IS NOT NULL
                   AND EXISTS (SELECT 1 FROM schema_migrations WHERE version = '0004_documents')
+                  AND EXISTS (SELECT 1 FROM schema_migrations WHERE version = '0005_fragment_search')
+                  AND to_regclass(format('%I.embedding_revision', current_schema())) IS NOT NULL
+                  AND EXISTS (SELECT 1 FROM schema_migrations WHERE version = '0006_embedding_revision')
                 """
             ).fetchone()
     except UndefinedTable:
