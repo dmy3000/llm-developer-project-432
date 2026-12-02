@@ -6,9 +6,11 @@ from fastapi import APIRouter, Header, HTTPException
 from fastapi.concurrency import run_in_threadpool
 from psycopg import OperationalError
 from psycopg_pool import PoolTimeout
+from structlog.contextvars import bound_contextvars
 from temporalio.service import RPCError, RPCStatusCode
 
 from app.core.db import connection
+from app.core.logging import get_logger
 from app.repositories import documents
 from app.repositories import jobs as jobs_repo
 from app.schemas import JobIn, JobOut
@@ -16,6 +18,7 @@ from app.schemas.jobs import DocumentJobAccepted, DocumentJobIn
 from app.temporal.client import start_document_card_workflow, start_job_workflow
 
 router = APIRouter(tags=["jobs"])
+log = get_logger(__name__)
 
 
 def _reserve_job(supplier_text: str, idempotency_key: str | None) -> jobs_repo.JobStart:
@@ -37,6 +40,13 @@ def _reserve_document_job(body: DocumentJobIn, idempotency_key: str | None) -> j
 
 
 async def _dispatch(job_id: str, workflow_id: str, start: Awaitable[None]) -> None:
+    with bound_contextvars(job_id=job_id, workflow_id=workflow_id):
+        await _start_workflow(start)
+        await run_in_threadpool(_mark_dispatched, job_id, workflow_id)
+        log.info("job_dispatched")
+
+
+async def _start_workflow(start: Awaitable[None]) -> None:
     try:
         await start
     except RPCError as error:
@@ -49,7 +59,6 @@ async def _dispatch(job_id: str, workflow_id: str, start: Awaitable[None]) -> No
         raise HTTPException(503 if retryable else 502, "Temporal не подтвердил запуск") from error
     except RuntimeError as error:
         raise HTTPException(503, "Сервер Temporal недоступен") from error
-    await run_in_threadpool(_mark_dispatched, job_id, workflow_id)
 
 
 @router.post("/jobs", status_code=202)

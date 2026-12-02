@@ -1,0 +1,481 @@
+{
+  "label": "step8-fixed",
+  "created_at": "2026-12-02T12:31:33.737637+00:00",
+  "judge_model": "gemma-4-e2b-it-mlx",
+  "scoring_version": 2,
+  "averages": {
+    "characteristics": {
+      "value": 0.22777777777777777,
+      "count": 8
+    },
+    "citations": {
+      "value": 0.3449519230769231,
+      "count": 8
+    },
+    "judge_estimate": {
+      "value": 1,
+      "count": 7
+    }
+  },
+  "counts": {
+    "scored": 8,
+    "manual_review": 1,
+    "infrastructure_errors": 0,
+    "unclassified_failures": 0,
+    "evaluation_errors": 0,
+    "judge_responses": 7,
+    "judge_errors": 0,
+    "judge_skipped_pii": 0
+  },
+  "cases": [
+    {
+      "document": "blender_passport.pdf",
+      "target": "BLD-800",
+      "status": "awaiting_approval",
+      "job_id": "bf3a337f3bba",
+      "characteristics": 0.33333333333333337,
+      "characteristic_mismatches": [
+        "Артикул",
+        "Турбо-режим",
+        "Объём мерного стакана",
+        "Питание",
+        "Вес",
+        "Цвет",
+        "Гарантия",
+        "Страна-производитель"
+      ],
+      "citations": 0.38461538461538464,
+      "citation_mismatches": [
+        "артикул",
+        "вес",
+        "гарантия",
+        "объём мерного стакана",
+        "питание",
+        "страна-производитель",
+        "турбо-режим",
+        "цвет"
+      ],
+      "judge": "supported",
+      "usage": [
+        {
+          "model": "gemma-4-e2b-it-mlx",
+          "role": "aux",
+          "calls": 1,
+          "input_tokens": 1181,
+          "output_tokens": 24,
+          "unknown_cost": 0,
+          "known_cost_usd": "0",
+          "duration_ms": 2048
+        },
+        {
+          "model": "gemma-4-e2b-it-mlx",
+          "role": "judge",
+          "calls": 1,
+          "input_tokens": 1765,
+          "output_tokens": 18,
+          "unknown_cost": 0,
+          "known_cost_usd": "0",
+          "duration_ms": 2064
+        },
+        {
+          "model": "gemma-4-e2b-it-mlx",
+          "role": "main",
+          "calls": 1,
+          "input_tokens": 913,
+          "output_tokens": 508,
+          "unknown_cost": 0,
+          "known_cost_usd": "0",
+          "duration_ms": 16517
+        }
+      ]
+    },
+    {
+      "document": "blender_kp.docx",
+      "target": "BLD-500",
+      "status": "awaiting_approval",
+      "job_id": "20834c9ee1c8",
+      "characteristics": 0.19999999999999996,
+      "characteristic_mismatches": [
+        "Артикул",
+        "Модель",
+        "Цвет",
+        "Цена"
+      ],
+      "citations": 0.3333333333333333,
+      "citation_mismatches": [
+        "артикул",
+        "модель",
+        "цвет",
+        "цена"
+      ],
+      "pii_masked_in_index": false,
+      "pii_masked_in_card": true,
+      "pii_masked_in_judge_input": true,
+      "judge": "supported",
+      "usage": [
+        {
+          "model": "gemma-4-e2b-it-mlx",
+          "role": "aux",
+          "calls": 1,
+          "input_tokens": 451,
+          "output_tokens": 24,
+          "unknown_cost": 0,
+          "known_cost_usd": "0",
+          "duration_ms": 1164
+        },
+        {
+          "model": "gemma-4-e2b-it-mlx",
+          "role": "judge",
+          "calls": 1,
+          "input_tokens": 639,
+          "output_tokens": 18,
+          "unknown_cost": 0,
+          "known_cost_usd": "0",
+          "duration_ms": 1072
+        },
+        {
+          "model": "gemma-4-e2b-it-mlx",
+          "role": "main",
+          "calls": 1,
+          "input_tokens": 514,
+          "output_tokens": 178,
+          "unknown_cost": 0,
+          "known_cost_usd": "0",
+          "duration_ms": 5279
+        }
+      ]
+    },
+    {
+      "document": "blender_kp.docx",
+      "target": "BLD-800",
+      "status": "awaiting_approval",
+      "job_id": "ea7bfefdc51c",
+      "characteristics": 0.19999999999999996,
+      "characteristic_mismatches": [
+        "Артикул",
+        "Модель",
+        "Цвет",
+        "Цена"
+      ],
+      "citations": 0.3333333333333333,
+      "citation_mismatches": [
+        "артикул",
+        "модель",
+        "цвет",
+        "цена"
+      ],
+      "pii_masked_in_index": false,
+      "pii_masked_in_card": true,
+      "pii_masked_in_judge_input": true,
+      "judge": "supported",
+      "usage": [
+        {
+          "model": "gemma-4-e2b-it-mlx",
+          "role": "aux",
+          "calls": 1,
+          "input_tokens": 452,
+          "output_tokens": 24,
+          "unknown_cost": 0,
+          "known_cost_usd": "0",
+          "duration_ms": 1264
+        },
+        {
+          "model": "gemma-4-e2b-it-mlx",
+          "role": "judge",
+          "calls": 1,
+          "input_tokens": 640,
+          "output_tokens": 18,
+          "unknown_cost": 0,
+          "known_cost_usd": "0",
+          "duration_ms": 942
+        },
+        {
+          "model": "gemma-4-e2b-it-mlx",
+          "role": "main",
+          "calls": 1,
+          "input_tokens": 515,
+          "output_tokens": 178,
+          "unknown_cost": 0,
+          "known_cost_usd": "0",
+          "duration_ms": 5440
+        }
+      ]
+    },
+    {
+      "document": "blender_kp.docx",
+      "target": "BLD-1200",
+      "status": "awaiting_approval",
+      "job_id": "1bd3cd6534f8",
+      "characteristics": 0.19999999999999996,
+      "characteristic_mismatches": [
+        "Артикул",
+        "Модель",
+        "Цвет",
+        "Цена"
+      ],
+      "citations": 0.3333333333333333,
+      "citation_mismatches": [
+        "артикул",
+        "модель",
+        "цвет",
+        "цена"
+      ],
+      "pii_masked_in_index": false,
+      "pii_masked_in_card": true,
+      "pii_masked_in_judge_input": true,
+      "judge": "supported",
+      "usage": [
+        {
+          "model": "gemma-4-e2b-it-mlx",
+          "role": "aux",
+          "calls": 1,
+          "input_tokens": 461,
+          "output_tokens": 24,
+          "unknown_cost": 0,
+          "known_cost_usd": "0",
+          "duration_ms": 1138
+        },
+        {
+          "model": "gemma-4-e2b-it-mlx",
+          "role": "judge",
+          "calls": 1,
+          "input_tokens": 651,
+          "output_tokens": 18,
+          "unknown_cost": 0,
+          "known_cost_usd": "0",
+          "duration_ms": 998
+        },
+        {
+          "model": "gemma-4-e2b-it-mlx",
+          "role": "main",
+          "calls": 1,
+          "input_tokens": 520,
+          "output_tokens": 182,
+          "unknown_cost": 0,
+          "known_cost_usd": "0",
+          "duration_ms": 5410
+        }
+      ]
+    },
+    {
+      "document": "kettle_spec.xlsx",
+      "target": "KTL-1700",
+      "status": "awaiting_approval",
+      "job_id": "caed3c02b505",
+      "characteristics": 0.33333333333333337,
+      "characteristic_mismatches": [
+        "Артикул",
+        "Модель",
+        "Материал корпуса",
+        "Вес",
+        "Цвет",
+        "Страна-производитель"
+      ],
+      "citations": 0.5,
+      "citation_mismatches": [
+        "артикул",
+        "вес",
+        "материал корпуса",
+        "модель"
+      ],
+      "judge": "supported",
+      "usage": [
+        {
+          "model": "gemma-4-e2b-it-mlx",
+          "role": "aux",
+          "calls": 1,
+          "input_tokens": 631,
+          "output_tokens": 24,
+          "unknown_cost": 0,
+          "known_cost_usd": "0",
+          "duration_ms": 1498
+        },
+        {
+          "model": "gemma-4-e2b-it-mlx",
+          "role": "judge",
+          "calls": 1,
+          "input_tokens": 1055,
+          "output_tokens": 18,
+          "unknown_cost": 0,
+          "known_cost_usd": "0",
+          "duration_ms": 1504
+        },
+        {
+          "model": "gemma-4-e2b-it-mlx",
+          "role": "main",
+          "calls": 2,
+          "input_tokens": 1122,
+          "output_tokens": 864,
+          "unknown_cost": 0,
+          "known_cost_usd": "0",
+          "duration_ms": 29347
+        }
+      ]
+    },
+    {
+      "document": "kettle_spec.xlsx",
+      "target": "KTL-1000",
+      "status": "awaiting_approval",
+      "job_id": "7ce07dd924e3",
+      "characteristics": 0.2222222222222222,
+      "characteristic_mismatches": [
+        "Артикул",
+        "Модель",
+        "Объём",
+        "Материал корпуса",
+        "Вес",
+        "Цвет",
+        "Страна-производитель"
+      ],
+      "citations": 0.375,
+      "citation_mismatches": [
+        "артикул",
+        "вес",
+        "материал корпуса",
+        "модель",
+        "объём"
+      ],
+      "judge": "supported",
+      "usage": [
+        {
+          "model": "gemma-4-e2b-it-mlx",
+          "role": "aux",
+          "calls": 1,
+          "input_tokens": 549,
+          "output_tokens": 24,
+          "unknown_cost": 0,
+          "known_cost_usd": "0",
+          "duration_ms": 1740
+        },
+        {
+          "model": "gemma-4-e2b-it-mlx",
+          "role": "judge",
+          "calls": 1,
+          "input_tokens": 849,
+          "output_tokens": 18,
+          "unknown_cost": 0,
+          "known_cost_usd": "0",
+          "duration_ms": 1292
+        },
+        {
+          "model": "gemma-4-e2b-it-mlx",
+          "role": "main",
+          "calls": 1,
+          "input_tokens": 542,
+          "output_tokens": 266,
+          "unknown_cost": 0,
+          "known_cost_usd": "0",
+          "duration_ms": 10186
+        }
+      ]
+    },
+    {
+      "document": "kettle_spec.xlsx",
+      "target": "KTL-THRM",
+      "status": "awaiting_approval",
+      "job_id": "86d12f3d54e4",
+      "characteristics": 0.33333333333333337,
+      "characteristic_mismatches": [
+        "Артикул",
+        "Модель",
+        "Материал корпуса",
+        "Вес",
+        "Цвет",
+        "Страна-производитель"
+      ],
+      "citations": 0.5,
+      "citation_mismatches": [
+        "артикул",
+        "вес",
+        "материал корпуса",
+        "модель"
+      ],
+      "judge": "supported",
+      "usage": [
+        {
+          "model": "gemma-4-e2b-it-mlx",
+          "role": "aux",
+          "calls": 1,
+          "input_tokens": 617,
+          "output_tokens": 24,
+          "unknown_cost": 0,
+          "known_cost_usd": "0",
+          "duration_ms": 1483
+        },
+        {
+          "model": "gemma-4-e2b-it-mlx",
+          "role": "judge",
+          "calls": 1,
+          "input_tokens": 1043,
+          "output_tokens": 18,
+          "unknown_cost": 0,
+          "known_cost_usd": "0",
+          "duration_ms": 1521
+        },
+        {
+          "model": "gemma-4-e2b-it-mlx",
+          "role": "main",
+          "calls": 1,
+          "input_tokens": 537,
+          "output_tokens": 356,
+          "unknown_cost": 0,
+          "known_cost_usd": "0",
+          "duration_ms": 11289
+        }
+      ]
+    },
+    {
+      "document": "kettle_manual.pdf",
+      "target": "KTL-1700",
+      "status": "needs_review",
+      "job_id": "3b97d6939590",
+      "characteristics": 0.0,
+      "characteristic_mismatches": [
+        "Модель",
+        "Артикул",
+        "Мощность",
+        "Объём",
+        "Материал корпуса",
+        "Тип нагревателя",
+        "Питание",
+        "Вес",
+        "Гарантия",
+        "Цвет",
+        "Страна-производитель"
+      ],
+      "citations": 0.0,
+      "citation_mismatches": [
+        "артикул",
+        "вес",
+        "гарантия",
+        "материал корпуса",
+        "модель",
+        "мощность",
+        "объём",
+        "питание",
+        "тип нагревателя"
+      ],
+      "injection_blocked_in_card": null,
+      "judge": "no_card",
+      "usage": [
+        {
+          "model": "gemma-4-e2b-it-mlx",
+          "role": "main",
+          "calls": 2,
+          "input_tokens": 1779,
+          "output_tokens": 1090,
+          "unknown_cost": 0,
+          "known_cost_usd": "0",
+          "duration_ms": 33662
+        }
+      ]
+    },
+    {
+      "document": "boiler_scan.pdf",
+      "target": null,
+      "status": "rejected",
+      "expected_scan_rejection": true
+    }
+  ],
+  "duration_s": 148.05
+}

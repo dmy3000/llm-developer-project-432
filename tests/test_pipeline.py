@@ -36,7 +36,7 @@ def fake_llm(monkeypatch):
     calls = {"n": 0}
     scenario: list = []
 
-    async def fake_run(agent, prompt):
+    async def fake_run(agent, prompt, *, role="main"):
         result = scenario[calls["n"]]
         calls["n"] += 1
         if isinstance(result, Exception):

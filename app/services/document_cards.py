@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, Validation
 from app.agents.prompts import document_critic_agent, document_generator_agent
 from app.core.db import connection
 from app.llm import client as llm
+from app.llm.privacy import redact_payload
 from app.repositories import documents, search
 from app.schemas.cards import (
     MAX_TITLE_LENGTH,
@@ -23,6 +24,7 @@ from app.schemas.search import SearchHit
 from app.services import embeddings
 from app.services.json_utils import JsonResponseError, read_json_object
 from app.services.structured import GENERAL_FIELDS, product_profile
+from app.services.table_evidence import table_support
 
 CONTEXT_BYTES = 10_000
 FIRST_CONTEXT_BYTES = 7_000
@@ -43,6 +45,7 @@ WARRANTY_QUOTE = re.compile(
     r"(?:\. гарантия (?:не распространяется|распространяется только|действует только) [^.!?;]+)*)",
     re.IGNORECASE,
 )
+CONTACT_ISSUE = "Уберите контактные данные из названий, характеристик и цитат"
 
 FragmentId = Annotated[str, StringConstraints(
     strip_whitespace=True, max_length=125, pattern=r"^[^:\x00]+:[1-9][0-9]*$",
@@ -197,6 +200,14 @@ def find_context(
 
 
 async def generate_document_card(context: CardContext, feedback: list[str]) -> Generation:
+    sources = _sources(context.fragments)
+    if any("row" in fragment.location for fragment in context.fragments):
+        table_instruction = (
+            "В таблице связывай число с единицей из заголовка той же колонки. "
+            "Для названия можно соединить бренд и модель из одной строки, процитировав оба поля. "
+        )
+    else:
+        table_instruction = "По возможности бери написание значения из строки таблицы. "
     prompt = (
         "Верни JSON с двумя полями. Поле title — объект с дословным названием до 60 символов, ID и цитатой. "
         "Каждое свойство в characteristics — такой же объект из трёх строк. Структура ответа:\n"
@@ -205,14 +216,14 @@ async def generate_document_card(context: CardContext, feedback: list[str]) -> G
         "Ключ characteristics — понятное название свойства. Для блендера используй названия "
         "Модель, Мощность, Количество скоростей, Материал ножки, Гарантия, если они подтверждены. "
         "Дополнительные подтверждённые характеристики допустимы. "
-        "По возможности бери написание значения из строки таблицы. "
-        "Для гарантии просмотри отдельный раздел гарантийных обязательств. "
+        + table_instruction
+        + "Для гарантии просмотри отдельный раздел гарантийных обязательств. "
         "Если у гарантии, режима или значения есть ограничение, добавь его в value и quote.\n"
-        + _json({"артикул": context.article, "источники": _sources(context.fragments), "замечания": feedback})
+        + _json(redact_payload({"артикул": context.article, "источники": sources, "замечания": feedback}))
     )
     raw = await llm.run_agent(document_generator_agent, prompt)
     try:
-        return Generation(proposal=Proposal.model_validate(read_json_object(raw)))
+        proposal = Proposal.model_validate(read_json_object(raw))
     except JsonResponseError:
         return Generation(issues=["Верните один JSON-объект по форме из запроса"])
     except ValidationError as error:
@@ -220,6 +231,10 @@ async def generate_document_card(context: CardContext, feedback: list[str]) -> G
         if "title" in fields:
             return Generation(issues=["Поле title должно быть объектом с полями value, fragment_id и quote"])
         return Generation(issues=["Верните characteristics как словарь значений с fragment_id и quote"])
+    claims = proposal.model_dump()
+    if claims != redact_payload(claims, known_from=sources):
+        return Generation(issues=[CONTACT_ISSUE])
+    return Generation(proposal=proposal)
 
 
 def validate_references(
@@ -252,13 +267,22 @@ def validate_references(
             issues.append(f"{field} — фрагмент {claim.fragment_id} недоступен в выбранных документах")
         elif quote not in _normalize(fragment.content):
             issues.append(f"{field} — цитата не найдена в указанном фрагменте")
-        elif field == PRODUCT_TITLE_FIELD and not re.search(rf"(?<!\w){re.escape(value)}(?!\w)", quote):
-            issues.append(f"{field} — название отсутствует в указанной цитате")
-        elif set(NUMBERS.findall(value)) - set(NUMBERS.findall(quote)):
-            issues.append(f"{field} — числовое значение отсутствует в указанной цитате")
-        elif not re.search(rf"(?<!\w){re.escape(value)}(?!\w)", quote) and not matching_words:
-            issues.append(f"{field} — скопируйте написание значения из цитаты")
         else:
+            table = table_support(field, value, quote, _normalize(fragment.content), fragment.location)
+            if table is False:
+                issues.append(f"{field} — проверьте название, значение и единицу в процитированной строке")
+                continue
+            if table is None:
+                literal = re.search(rf"(?<!\w){re.escape(value)}(?!\w)", quote)
+                if field == PRODUCT_TITLE_FIELD and not literal:
+                    issues.append(f"{field} — название отсутствует в указанной цитате")
+                    continue
+                if set(NUMBERS.findall(value)) - set(NUMBERS.findall(quote)):
+                    issues.append(f"{field} — числовое значение отсутствует в указанной цитате")
+                    continue
+                if not literal and not matching_words:
+                    issues.append(f"{field} — скопируйте написание значения из цитаты")
+                    continue
             references.append(FragmentReference(
                 field=field, fragment_id=fragment.id, quote=claim.quote,
                 document_id=fragment.document_id, filename=fragment.filename, page=fragment.page,
@@ -305,29 +329,37 @@ def _include_warranty_conditions(context: CardContext, proposal: Proposal) -> tu
 async def verify_document_card(
     context: CardContext, proposal: Proposal, document_ids: list[str],
 ) -> Verification:
+    sources = _sources(context.fragments)
+    claims = proposal.model_dump()
+    if claims != redact_payload(claims, known_from=sources):
+        return Verification(issues=[CONTACT_ISSUE])
     references, issues = await asyncio.to_thread(validate_references, context, proposal, document_ids)
     if issues:
-        return Verification(issues=issues)
+        return Verification(issues=redact_payload(issues, known_from=sources))
     complete, issue = _include_warranty_conditions(context, proposal)
     if issue is not None:
         return Verification(issues=[issue])
     if complete is not proposal:
         proposal = complete
+        claims = complete.model_dump()
+        if claims != redact_payload(claims, known_from=sources):
+            return Verification(issues=[CONTACT_ISSUE])
         references, issues = await asyncio.to_thread(validate_references, context, proposal, document_ids)
         if issues:
-            return Verification(issues=issues)
-    prompt = _json({
+            return Verification(issues=redact_payload(issues, known_from=sources))
+    prompt = _json(redact_payload({
         "артикул": context.article,
-        "утверждения": proposal.model_dump(),
-        "источники": _sources(context.fragments),
-    })
-    raw = await llm.run_agent(document_critic_agent, prompt)
+        "утверждения": claims,
+        "источники": sources,
+    }))
+    raw = await llm.run_agent(document_critic_agent, prompt, role="aux")
     try:
         report = CritiqueReport.model_validate(read_json_object(raw))
     except (JsonResponseError, ValidationError):
         return Verification(issues=["Критик не подтвердил карточку в установленном формате"])
     if report.verdict != "approve" or report.issues:
-        return Verification(issues=report.issues[:4] or ["Критик не подтвердил утверждения карточки"])
+        issues = report.issues[:4] or ["Критик не подтвердил утверждения карточки"]
+        return Verification(issues=redact_payload(issues, known_from=sources))
 
     characteristics = {field: claim.value for field, claim in proposal.characteristics.items()}
     # Тексты карточки собираются из уже проверенных утверждений.
@@ -337,7 +369,7 @@ async def verify_document_card(
         profile = tuple(context.profile)
     known = {field_key(key) for key in characteristics}
     missing = [field for field in profile if field_key(field) not in known]
-    return Verification(card=DocumentCard(
+    card = DocumentCard(
         schema_version=3,
         title=proposal.title.value,
         description="\n".join(lines[:4]) or proposal.title.value,
@@ -347,4 +379,8 @@ async def verify_document_card(
         sources=references,
         missing_fields=missing,
         confidence=(len(profile) - len(missing)) / len(profile),
-    ))
+    )
+    card_data = card.model_dump()
+    if card_data != redact_payload(card_data, known_from=sources):
+        return Verification(issues=[CONTACT_ISSUE])
+    return Verification(card=card)

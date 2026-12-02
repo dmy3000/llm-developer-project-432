@@ -3,10 +3,13 @@ from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
 from app.core.db import connection
+from app.core.logging import get_logger
 from app.repositories import documents, jobs
 from app.schemas.cards import read_card_result
 from app.services import document_cards, embeddings, search_index
 from app.temporal.activities import _model_activity
+
+log = get_logger(__name__)
 
 
 @activity.defn
@@ -70,3 +73,4 @@ def persist_document_card_decision(
         )
     if not saved:
         raise ApplicationError("Не удалось сохранить решение по этой задаче", non_retryable=True)
+    log.info("job_status_written", job_id=job_id, status=status, revision=revision)

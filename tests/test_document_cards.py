@@ -157,7 +157,7 @@ def test_target_article_requires_one_existing_article(hint, message):
 def _fake_model(monkeypatch, scenario, outsider, history):
     generated = 0
 
-    async def run(agent, prompt):
+    async def run(agent, prompt, *, role="main"):
         nonlocal generated
         if agent is document_critic_agent:
             data = json.loads(prompt)
@@ -395,3 +395,123 @@ async def test_document_job_end_to_end(database, monkeypatch, scenario):
         assert sum(role == "critic" for role, _ in history) == 1
     elif scenario == "outside":
         assert all(role != "critic" for role, _ in history)
+
+
+@pytest.mark.asyncio
+async def test_document_requests_mask_contacts_at_provider_boundary(database, monkeypatch):
+    from importlib import import_module
+    from io import BytesIO
+
+    from docx import Document
+    from structlog.testing import capture_logs
+
+    from app import eval_cards
+    from app.llm import client, usage
+    from app.llm.privacy import MASK
+
+    apply_migrations(database)
+    model = "encoder-for-privacy-test"
+    article = "4321234567"
+    inn = "7712345671"
+    email = "test+marker@example.invalid"
+    phone = "89265551408"
+    known_contacts = (inn, email, phone, "+7 926 555-14-08")
+    filename = "privacy-test.docx"
+    title = "Тестовый чайник"
+    docx = Document()
+    rows = docx.add_table(rows=2, cols=5).rows
+    for row, values in zip(
+        rows, (("Артикул", "Модель", "Мощность, Вт", "Цена, ₽", "Контакты"),
+               (article, title, "2200", "1 890", f"ИНН: {inn}, Email: {email}, Телефон: +7 926 555-14-08")),
+        strict=True,
+    ):
+        for cell, value in zip(row.cells, values, strict=True):
+            cell.text = value
+    buffer = BytesIO()
+    docx.save(buffer)
+    monkeypatch.setattr(embeddings, "model_version", lambda: model)
+    with connection() as conn:
+        search.activate_revision(conn, model)
+        doc_id = documents.reserve(conn, filename, "docx", buffer.getvalue()).id
+    assert process_document(doc_id)
+    context = document_cards.find_context([doc_id], article)
+    fragment, = context.fragments
+    assert all(value in fragment.content for value in (inn, email, "+7 926 555-14-08"))
+    proposal = {
+        "title": {"value": title, "quote": f"Модель: {title}", "fragment_id": fragment.id},
+        "characteristics": {
+            "Мощность": {"value": "2200 Вт", "quote": "Мощность, Вт: 2200", "fragment_id": fragment.id},
+        },
+    }
+    bad = {**proposal, "characteristics": {
+        "Контакт": {"value": inn, "quote": inn, "fragment_id": fragment.id},
+    }}
+    replies = iter([
+        bad, proposal, {"verdict": "regenerate", "issues": [f"Уберите {inn} и {phone}"]}, proposal,
+        {"verdict": "approve", "issues": []}, {"verdict": "supported"},
+    ])
+    sent = []
+    transport = next(cls for cls in usage.DefaultAsyncHttpxClient.__mro__ if cls.__name__ == "AsyncClient")
+    response_type = import_module(transport.__module__.partition(".")[0]).Response
+
+    async def provider(_http, request, **kwargs):
+        assert request.url.host == "127.0.0.1"
+        messages = json.dumps(json.loads(request.content)["messages"], ensure_ascii=False)
+        assert not any(token in messages for token in known_contacts)
+        sent.append(messages)
+        return response_type(200, request=request, json={
+            "id": "chatcmpl-privacy", "object": "chat.completion", "created": 1, "model": settings.llm_model,
+            "choices": [{"index": 0, "finish_reason": "stop",
+                         "message": {"role": "assistant", "content": json.dumps(next(replies), ensure_ascii=False)}}],
+            "usage": {"prompt_tokens": 15, "completion_tokens": 10, "total_tokens": 25},
+        })
+
+    monkeypatch.setattr(usage.DefaultAsyncHttpxClient, "send", provider)
+    monkeypatch.setattr(client, "_client_configured", False)
+    monkeypatch.setattr(settings, "llm_base_url", "http://127.0.0.1:1234/v1")
+    with capture_logs() as logs:
+        checked = await document_cards.generate_document_card(context, [])
+        assert checked.proposal is None and checked.issues == [document_cards.CONTACT_ISSUE]
+        draft = await document_cards.generate_document_card(context, [f"Проверить ИНН {inn}, {phone}, {email}"])
+        reviewed = await document_cards.verify_document_card(context, draft.proposal, [doc_id])
+        assert reviewed.card is None and MASK in reviewed.issues[0]
+        retried = await document_cards.generate_document_card(context, reviewed.issues)
+        result = await document_cards.verify_document_card(context, retried.proposal, [doc_id])
+        assert result.card is not None
+        verdict = await eval_cards.judge(result.card, eval_cards.fragments_for(doc_id))
+    assert verdict.verdict == "supported"
+    assert len(sent) == 6 and all(MASK in entry for entry in sent)
+    assert all(article in entry and "2200" in entry and "1 890" in entry for entry in sent)
+    assert not any(token in result.card.model_dump_json() or token in str(logs) for token in known_contacts)
+
+
+def test_xlsx_title_and_quantity_are_bound_to_matching_article_and_cell(database, monkeypatch):
+    apply_migrations(database)
+    model = "encoder-for-xlsx-test"
+    monkeypatch.setattr(embeddings, "model_version", lambda: model)
+    filename = "kettle_spec.xlsx"
+    with connection() as conn:
+        search.activate_revision(conn, model)
+        doc_id = documents.reserve(conn, filename, "xlsx", (DATA / filename).read_bytes()).id
+    assert process_document(doc_id)
+    context = document_cards.find_context([doc_id], "KTL-1700")
+    fragment, = context.fragments
+    neighbor, = document_cards.find_context([doc_id], "KTL-1000").fragments
+    both = context.model_copy(update={"fragments": [fragment, neighbor]})
+    title = document_cards.CitedTitle(value="КеттлПро 1.7", quote="Бренд: КеттлПро; Модель: 1.7", fragment_id=fragment.id)
+
+    def verify(value, quote, source=fragment):
+        proposal = document_cards.Proposal(title=title, characteristics={
+            "Мощность": document_cards.CitedValue(value=value, quote=quote, fragment_id=source.id),
+        })
+        return document_cards.validate_references(both, proposal, [doc_id])
+
+    refs, problems = verify("2200 Вт", "Мощность, Вт: 2200")
+    assert len(refs) == 2 and not problems and refs[1].location["row"] == 2
+    for value, quote, source in (
+        ("1800 Вт", "Мощность, Вт: 2200", fragment),
+        ("2200 кВт", "Мощность, Вт: 2200", fragment),
+        ("1,7 Вт", "Объём, л: 1,7", fragment),
+        ("1800 Вт", "Мощность, Вт: 1800", neighbor),
+    ):
+        assert verify(value, quote, source)[1]

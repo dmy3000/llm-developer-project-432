@@ -7,12 +7,13 @@ from temporalio.common import WorkflowIDConflictPolicy, WorkflowIDReusePolicy
 from temporalio.exceptions import WorkflowAlreadyStartedError
 
 from app.core.config import settings
+from app.temporal.tracing import TraceClient
 
 RPC_TIMEOUT = timedelta(seconds=5)
 
 
 async def connect() -> Client:
-    return await Client.connect(settings.temporal_host, connect_timeout=RPC_TIMEOUT)
+    return await Client.connect(settings.temporal_host, connect_timeout=RPC_TIMEOUT, interceptors=[TraceClient()])
 
 
 async def start_job_workflow(job_id: str, workflow_id: str, supplier_text: str) -> None:

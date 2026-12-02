@@ -13,11 +13,14 @@ from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
 from app.core.db import connection
+from app.core.logging import get_logger
 from app.llm.client import is_permanent_model_error
 from app.repositories import jobs
 from app.schemas import SupplierFacts
 from app.schemas.cards import read_card_result
 from app.services import pipeline, structured
+
+log = get_logger(__name__)
 
 
 async def _heartbeat() -> None:
@@ -87,3 +90,4 @@ def write_job_status(
         found = jobs.write_status(conn, job_id, workflow_id, revision, status, attempts, draft, error)
     if not found:
         raise ApplicationError("Задача не связана с этим процессом", non_retryable=True)
+    log.info("job_status_written", job_id=job_id, status=status, revision=revision)

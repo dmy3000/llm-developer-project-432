@@ -26,7 +26,7 @@ log = get_logger(__name__)
 
 async def extract(supplier_text: str) -> SupplierFacts:
     log.info("step_extract_start")
-    result = await run_agent(extractor_agent, supplier_text)
+    result = await run_agent(extractor_agent, supplier_text, role="aux")
     if not isinstance(result, SupplierFacts):
         result = SupplierFacts.model_validate_json(_ensure_json(result))
     return verify_source_facts(supplier_text, result)
@@ -62,7 +62,7 @@ async def critique(facts: SupplierFacts, draft: CardDraft) -> CritiqueReport:
         f"Факты о товаре:\n{facts.model_dump_json(indent=2)}"
         f"\n\nЧерновик карточки для проверки:\n{draft.model_dump_json(indent=2)}"
     )
-    result = await run_agent(critic_agent, prompt)
+    result = await run_agent(critic_agent, prompt, role="aux")
     if isinstance(result, CritiqueReport):
         return result
     return CritiqueReport.model_validate_json(_ensure_json(result))

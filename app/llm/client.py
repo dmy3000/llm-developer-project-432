@@ -20,6 +20,7 @@ from openai import APIConnectionError, APIStatusError, APITimeoutError, AsyncOpe
 from app.agents.prompts import structured_card_agent
 from app.core.config import settings
 from app.core.logging import get_logger
+from app.llm.usage import MeteredHttpClient, Role, calls, record_calls
 
 log = get_logger(__name__)
 
@@ -40,6 +41,7 @@ def setup_llm() -> None:
         api_key=settings.llm_api_key,
         timeout=settings.llm_timeout_s,
         max_retries=0,  # Повторами управляет run_agent.
+        http_client=MeteredHttpClient(),
     )
     set_default_openai_client(client)
     set_default_openai_api("chat_completions")
@@ -63,13 +65,27 @@ def is_permanent_model_error(exc: Exception) -> bool:
     return isinstance(exc, APIStatusError) and 400 <= exc.status_code < 500 and not _retryable(exc)
 
 
-async def run_agent(agent: Agent, prompt: str):
+async def run_agent(agent: Agent, prompt: str, *, role: Role = "main", deadline: float | None = None):
     """Запустить агента с ретраями: экспоненциальная задержка + jitter.
 
     За повторы вызовов LLM отвечает клиент. За повторы шагов отвечает workflow.
     """
-    max_attempts = settings.llm_max_retries
     setup_llm()
+    model = {"aux": settings.llm_aux_model, "judge": settings.llm_judge_model}.get(role)
+    if model is not None and model != agent.model:
+        agent = agent.clone(model=model)
+    recording = []
+    token = calls.set(recording)
+    try:
+        async with asyncio.timeout_at(deadline):
+            return await _run_with_retries(agent, prompt)
+    finally:
+        calls.reset(token)
+        await record_calls(recording, role)
+
+
+async def _run_with_retries(agent: Agent, prompt: str):
+    max_attempts = settings.llm_max_retries
     for attempt in range(1, max_attempts + 1):
         try:
             result = await asyncio.wait_for(
@@ -92,5 +108,4 @@ async def run_structured(prompt: str, schema: dict, deadline: float) -> str | No
         f"JSON Schema описывает структуру. Значения из метаданных схемы в ответ не копируй.\n"
         f"{json.dumps(schema, ensure_ascii=False)}\n\n{prompt}"
     )
-    async with asyncio.timeout_at(deadline):
-        return await run_agent(structured_card_agent, prompt)
+    return await run_agent(structured_card_agent, prompt, deadline=deadline)

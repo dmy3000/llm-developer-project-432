@@ -30,6 +30,7 @@ from app.temporal.document_card_activities import (
 from app.temporal.document_card_workflow import DocumentCardWorkflow
 from app.temporal.document_workflow import DocumentWorkflow
 from app.temporal.embedding_activity import index_document_activity
+from app.temporal.tracing import TraceWorker
 from app.temporal.workflows import CardWorkflow, JobCardWorkflow
 
 log = get_logger(__name__)
@@ -54,6 +55,7 @@ async def main():
                 ],
                 activity_executor=executor,
                 max_concurrent_activities=4,
+                interceptors=[TraceWorker()],
             )
             log.info("temporal_worker_started", task_queue=settings.temporal_task_queue)
             await worker.run()

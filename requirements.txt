@@ -1,5 +1,6 @@
 openai-agents>=0.2,<1
 openai>=1.50
+httpx>=0.23,<1
 fastapi>=0.115
 uvicorn>=0.30
 pydantic>=2.7

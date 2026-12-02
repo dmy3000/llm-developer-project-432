@@ -221,7 +221,13 @@ def test_readiness_distinguishes_schema_versions(database, tmp_path):
         copyfile(MIGRATIONS_DIR / "0005_fragment_search.sql", tmp_path / "0005_fragment_search.sql")
         assert apply_migrations(database, tmp_path) == ["0005_fragment_search"]
         assert http.get("/health/ready").status_code == 503
-        assert apply_migrations(database) == ["0006_embedding_revision", "0007_document_jobs", "0008_document_decisions"]
+        for name in ("0006_embedding_revision", "0007_document_jobs", "0008_document_decisions"):
+            copyfile(MIGRATIONS_DIR / f"{name}.sql", tmp_path / f"{name}.sql")
+        assert apply_migrations(database, tmp_path) == [
+            "0006_embedding_revision", "0007_document_jobs", "0008_document_decisions",
+        ]
+        assert http.get("/health/ready").status_code == 503
+        assert apply_migrations(database) == ["0009_llm_usage"]
         assert apply_migrations(database) == []
         assert http.get("/health/ready").status_code == 200
         assert http.get("/jobs/before-documents").json()["result"] == old_card

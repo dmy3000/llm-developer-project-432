@@ -38,7 +38,7 @@ def api(monkeypatch):
         calls.append((prompt, schema, deadline))
         return replies.pop(0)
 
-    async def legacy_agent(agent, _prompt):
+    async def legacy_agent(agent, _prompt, *, role="main"):
         if agent.name == "Extractor":
             return SupplierFacts(product_name=TITLE)
         if agent.name == "Critic":

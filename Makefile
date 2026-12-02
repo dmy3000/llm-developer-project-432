@@ -1,4 +1,4 @@
-.PHONY: help infra migrate api worker temporal temporal-show temporal-worker lint
+.PHONY: help infra migrate api worker temporal temporal-show temporal-worker lint eval
 
 help:
 	@echo "make infra           - поднять PostgreSQL и Temporal (с UI на :8233)"
@@ -6,6 +6,7 @@ help:
 	@echo "make temporal-show ID=card-abc123 - история workflow (temporal CLI из docker)"
 	@echo "make migrate         - применить SQL-миграции"
 	@echo "make lint            - запустить Ruff"
+	@echo "make eval            - оценить карточки (EVAL_ARGS='--all --output full.json' для полного набора)"
 	@echo "make api             - FastAPI на :8000"
 	@echo "make worker          - то же, что make temporal-worker"
 	@echo "make temporal-worker - temporal-воркер (workflow + activities)"
@@ -20,6 +21,9 @@ migrate:
 
 lint:
 	ruff check app tests
+
+eval:
+	python -m app.eval_cards $(EVAL_ARGS)
 
 temporal-show:
 	docker compose exec temporal-admin-tools temporal workflow show --workflow-id $(ID)

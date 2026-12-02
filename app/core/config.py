@@ -1,7 +1,16 @@
+from decimal import Decimal
 from pathlib import Path
+from typing import Annotated
 
-from pydantic import Field
+from pydantic import BaseModel, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+TokenRate = Annotated[Decimal, Field(ge=0, allow_inf_nan=False, max_digits=18, decimal_places=9)]
+
+
+class ModelRate(BaseModel):
+    input_per_million: TokenRate
+    output_per_million: TokenRate
 
 
 class Settings(BaseSettings):
@@ -10,6 +19,9 @@ class Settings(BaseSettings):
     llm_base_url: str = "http://localhost:1234/v1"
     llm_api_key: str = "lm-studio"
     llm_model: str = "gemma-4-e4b-it"
+    llm_aux_model: str | None = None
+    llm_judge_model: str | None = None
+    llm_rates: dict[str, ModelRate] = Field(default_factory=dict)
 
     database_url: str = "postgresql://card:card@127.0.0.1:5433/card"
 
