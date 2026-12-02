@@ -15,6 +15,11 @@ from app.temporal.activities import (
     write_job_status,
 )
 from app.temporal.client import connect
+from app.temporal.document_activities import (
+    fail_document_activity,
+    process_document_activity,
+)
+from app.temporal.document_workflow import DocumentWorkflow
 from app.temporal.workflows import CardWorkflow, JobCardWorkflow
 
 log = get_logger(__name__)
@@ -29,10 +34,10 @@ async def main():
             worker = Worker(
                 client,
                 task_queue=settings.temporal_task_queue,
-                workflows=[CardWorkflow, JobCardWorkflow],
+                workflows=[CardWorkflow, JobCardWorkflow, DocumentWorkflow],
                 activities=[
                     extract_activity, generate_activity, generate_structured_activity, critique_activity,
-                    write_job_status,
+                    write_job_status, process_document_activity, fail_document_activity,
                 ],
                 activity_executor=executor,
                 max_concurrent_activities=4,

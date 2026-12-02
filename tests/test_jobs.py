@@ -1,46 +1,22 @@
 import asyncio
-import os
 from concurrent.futures import ThreadPoolExecutor
 from shutil import copyfile
 from types import SimpleNamespace
-from uuid import uuid4
 
-import psycopg
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from psycopg import sql
-from psycopg.conninfo import make_conninfo
 from psycopg.types.json import Jsonb
 from temporalio.exceptions import WorkflowAlreadyStartedError
 from temporalio.service import RPCError, RPCStatusCode
 
-from app.core.config import settings
-from app.core.db import close_pool, connection, pool
+from app.core.db import connection, pool
 from app.core.migrate import MIGRATIONS_DIR, apply_migrations
 from app.repositories import jobs as jobs_repo
 from app.routers import health, jobs
 from app.schemas import CardDraft, SupplierFacts
 from app.services.structured import build_card
 from app.temporal import client as temporal_client
-
-
-@pytest.fixture
-def database(monkeypatch):
-    database_url = os.getenv("HEXLET_TEST_DATABASE_URL")
-    if not database_url:
-        pytest.skip("Для тестов jobs нужен HEXLET_TEST_DATABASE_URL")
-
-    schema = f"test_jobs_{uuid4().hex}"
-    with psycopg.connect(database_url, autocommit=True) as conn:
-        conn.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
-        try:
-            url = make_conninfo(database_url, options=f"-c search_path={schema}")
-            monkeypatch.setattr(settings, "database_url", url)
-            yield url
-        finally:
-            close_pool()
-            conn.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
 
 
 def _app():
@@ -230,6 +206,16 @@ def test_readiness_distinguishes_schema_versions(database, tmp_path):
     with TestClient(_app()) as http:
         assert http.get("/health/live").status_code == 200
         assert http.get("/health/ready").status_code == 503
-        assert apply_migrations(database) == ["0003_job_workflows"]
+        copyfile(MIGRATIONS_DIR / "0003_job_workflows.sql", tmp_path / "0003_job_workflows.sql")
+        assert apply_migrations(database, tmp_path) == ["0003_job_workflows"]
+        assert http.get("/health/ready").status_code == 503
+        old_card = CardDraft(title="Бас", description="Пять струн").model_dump()
+        with connection() as conn:
+            conn.execute(
+                "INSERT INTO jobs (id, status, payload, result) VALUES ('before-documents', 'approved', '{}', %s)",
+                (Jsonb(old_card),),
+            )
+        assert apply_migrations(database) == ["0004_documents"]
         assert apply_migrations(database) == []
         assert http.get("/health/ready").status_code == 200
+        assert http.get("/jobs/before-documents").json()["result"] == old_card

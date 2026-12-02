@@ -108,6 +108,25 @@ curl -fsS "http://localhost:8000/jobs/$job_id"
 make temporal-show ID="card-job-$job_id"
 ```
 
+### Документы поставщиков
+
+`make api` и `make temporal-worker` запускают загрузку и фоновый разбор PDF,
+DOCX и XLSX после `make migrate`. По умолчанию размер файла ограничен 10 МиБ.
+Настройка `DOCUMENT_MAX_BYTES` задаёт лимит в байтах.
+
+```bash
+document_id=$(curl -fsS http://localhost:8000/documents \
+  -F 'file=@data/kettle_spec.xlsx' | jq -er .id)
+curl -fsS "http://localhost:8000/documents/$document_id"
+make temporal-show ID="document-$document_id"
+```
+
+Ответ загрузки содержит ID. Повтор с тем же содержимым возвращает прежний ID.
+Запрос состояния показывает `status`, `fragment_count` и `error`.
+После успешного разбора статус становится `indexed`. Скан PDF без текстового
+слоя получает `rejected` с причиной. Оригиналы хранятся в `documents`,
+фрагменты и ссылки на источник — в `document_fragments`.
+
 ### Архитектурные решения
 
 Миграции хранятся в `db/migrations/` как нумерованные SQL-файлы. Схема проекта

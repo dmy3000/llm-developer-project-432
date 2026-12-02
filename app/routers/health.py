@@ -27,6 +27,9 @@ def ready():
                   AND to_regclass('jobs') IS NOT NULL
                   AND EXISTS (SELECT 1 FROM schema_migrations WHERE version = '0002_jobs')
                   AND EXISTS (SELECT 1 FROM schema_migrations WHERE version = '0003_job_workflows')
+                  AND to_regclass('documents') IS NOT NULL
+                  AND to_regclass('document_fragments') IS NOT NULL
+                  AND EXISTS (SELECT 1 FROM schema_migrations WHERE version = '0004_documents')
                 """
             ).fetchone()
     except UndefinedTable:

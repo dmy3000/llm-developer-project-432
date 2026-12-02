@@ -30,3 +30,17 @@ async def start_job_workflow(job_id: str, workflow_id: str, supplier_text: str) 
     except WorkflowAlreadyStartedError:
         # Ответ на первый запуск мог потеряться, а процесс уже завершиться.
         return
+
+
+async def start_document_workflow(document_id: str) -> None:
+    client = await connect()
+    try:
+        await client.start_workflow(
+            "DocumentWorkflow", document_id, id=f"document-{document_id}",
+            task_queue=settings.temporal_task_queue, rpc_timeout=RPC_TIMEOUT,
+            id_conflict_policy=WorkflowIDConflictPolicy.USE_EXISTING,
+            id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE,
+        )
+    except WorkflowAlreadyStartedError:
+        # При повторной загрузке мог уже завершиться прежний процесс с этим ID.
+        return
