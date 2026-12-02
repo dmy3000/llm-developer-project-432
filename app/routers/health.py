@@ -26,6 +26,7 @@ def ready():
                 WHERE extname = 'vector'
                   AND to_regclass('jobs') IS NOT NULL
                   AND EXISTS (SELECT 1 FROM schema_migrations WHERE version = '0002_jobs')
+                  AND EXISTS (SELECT 1 FROM schema_migrations WHERE version = '0003_job_workflows')
                 """
             ).fetchone()
     except UndefinedTable:

@@ -15,9 +15,8 @@ _MODEL = settings.llm_model
 # обрывает stream по таймауту. 4096 хватает на размышления + JSON-ответ.
 _MODEL_SETTINGS = ModelSettings(max_tokens=4096, temperature=0.4)
 
-extractor_agent = Agent(
-    name="Extractor",
-    instructions=(
+def extractor_prompt() -> str:
+    return (
         "Ты — извлекатель фактов. Из текста поставщика выдели структурированные факты.\n"
         "Верни СТРОГО JSON с этими полями и никаких других:\n"
         "- product_name (string): название товара дословно из текста\n"
@@ -31,15 +30,19 @@ extractor_agent = Agent(
         "Проверь весь текст до конца. Включи указанную гарантию и страну производства "
         "в characteristics. В missing_fields перечисляй только поля без значения в тексте. "
         "Никакого markdown, только валидный JSON."
-    ),
+    )
+
+
+extractor_agent = Agent(
+    name="Extractor",
+    instructions=extractor_prompt(),
     model=_MODEL,
     model_settings=_MODEL_SETTINGS,
     output_type=AgentOutputSchema(SupplierFacts, strict_json_schema=False),
 )
 
-generator_agent = Agent(
-    name="Generator",
-    instructions=(
+def generator_prompt() -> str:
+    return (
         "Выбери факты для карточки товара. По выбранным номерам приложение соберёт текст.\n"
         "Верни JSON с двумя полями:\n"
         "- description_fact_ids (array of integer): до четырёх номеров для описания\n"
@@ -47,14 +50,18 @@ generator_agent = Agent(
         "Используй номера из входных данных. Расположи самые полезные для покупателя "
         "факты первыми. Учти замечания к предыдущему выбору, если они есть. "
         "Ответь только JSON."
-    ),
+    )
+
+
+generator_agent = Agent(
+    name="Generator",
+    instructions=generator_prompt(),
     model=_MODEL,
     model_settings=ModelSettings(max_tokens=160, temperature=0.4),
 )
 
-critic_agent = Agent(
-    name="Critic",
-    instructions=(
+def critic_prompt() -> str:
+    return (
         "Ты — строгий редактор карточек маркетплейса. Проверь черновик по правилам:\n"
         "1. Каждое утверждение в title, description, characteristics и benefits "
         "должно подтверждаться фактами. Сверяй свойство, значение и деталь товара. "
@@ -71,7 +78,12 @@ critic_agent = Agent(
         "ей противоречит или какое подтверждение отсутствует. "
         "Поля, для которых поставщик не указал значение, можно пропустить. "
         "Никакого markdown, только валидный JSON."
-    ),
+    )
+
+
+critic_agent = Agent(
+    name="Critic",
+    instructions=critic_prompt(),
     model=_MODEL,
     model_settings=_MODEL_SETTINGS,
     output_type=AgentOutputSchema(CritiqueReport, strict_json_schema=False),

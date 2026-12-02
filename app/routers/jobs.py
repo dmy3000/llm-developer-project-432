@@ -1,42 +1,54 @@
-"""Фоновый вариант: job в RabbitMQ → Celery-воркер (шаги 2-3 практики)."""
-from amqp.exceptions import MessageNacked
+"""Приём фоновой задачи и чтение её состояния из PostgreSQL."""
 from fastapi import APIRouter, Header, HTTPException
-from kombu.exceptions import OperationalError
+from fastapi.concurrency import run_in_threadpool
+from psycopg import OperationalError
+from psycopg_pool import PoolTimeout
+from temporalio.service import RPCError, RPCStatusCode
 
 from app.core.db import connection
 from app.repositories import jobs as jobs_repo
 from app.schemas import JobIn, JobOut
-from app.workers.celery_app import celery_app
+from app.temporal.client import start_job_workflow
 
 router = APIRouter(tags=["jobs"])
 
 
+def _reserve_job(supplier_text: str, idempotency_key: str | None) -> jobs_repo.JobStart:
+    with connection() as conn:
+        return jobs_repo.create_job(conn, supplier_text, idempotency_key)
+
+
+def _mark_dispatched(job_id: str, workflow_id: str) -> None:
+    with connection() as conn:
+        jobs_repo.mark_dispatched(conn, job_id, workflow_id)
+
+
 @router.post("/jobs", status_code=202)
-def create_job(
+async def create_job(
     body: JobIn,
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
 ):
-    with connection() as conn:
-        job_id = jobs_repo.create_job(conn, {"supplier_text": body.supplier_text}, idempotency_key)
-        try:
-            with conn.transaction():
-                job = jobs_repo.lock_job(conn, job_id)
-                if job is None:
-                    raise RuntimeError("Запись задачи исчезла перед публикацией")
-                status, payload, _attempts = job
-                if status == "pending":
-                    celery_app.send_task(
-                        "app.workers.tasks.generate_card",
-                        kwargs={"job_id": job_id, "supplier_text": payload["supplier_text"]},
-                        queue="card.generate",
-                        retry=False,
-                        confirm_timeout=5.0,
-                    )
-                    jobs_repo.set_status(conn, job_id, "queued")
-        except (OperationalError, MessageNacked, TimeoutError) as error:
-            # Строка остаётся pending, поэтому повтор запроса может опубликовать её.
-            raise HTTPException(503, "Брокер не подтвердил постановку задачи") from error
-    return {"id": job_id, "status": "pending"}
+    try:
+        job = await run_in_threadpool(_reserve_job, body.supplier_text, idempotency_key)
+        if job.workflow_id is None and job.status not in {"approved", "rejected", "failed"}:
+            raise HTTPException(409, "Задача создана прежним обработчиком и ещё не завершена")
+        if job.workflow_id is not None and job.status == "pending":
+            if job.supplier_text is None:
+                raise ValueError("У фоновой задачи отсутствует исходный текст")
+            try:
+                await start_job_workflow(job.id, job.workflow_id, job.supplier_text)
+            except RPCError as error:
+                retryable = error.status in (
+                    RPCStatusCode.UNAVAILABLE, RPCStatusCode.DEADLINE_EXCEEDED,
+                    RPCStatusCode.CANCELLED, RPCStatusCode.RESOURCE_EXHAUSTED,
+                )
+                raise HTTPException(503 if retryable else 502, "Temporal не подтвердил запуск") from error
+            except RuntimeError as error:
+                raise HTTPException(503, "Сервер Temporal недоступен") from error
+            await run_in_threadpool(_mark_dispatched, job.id, job.workflow_id)
+    except (OperationalError, PoolTimeout) as error:
+        raise HTTPException(503, "PostgreSQL недоступен") from error
+    return {"id": job.id, "status": "pending"}
 
 
 @router.get("/jobs/{job_id}", response_model=JobOut)

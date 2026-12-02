@@ -10,14 +10,12 @@ class Settings(BaseSettings):
     llm_model: str = "gemma-4-e4b-it"
 
     database_url: str = "postgresql://card:card@127.0.0.1:5433/card"
-    rabbitmq_url: str = "amqp://card:card@127.0.0.1:5673//"
-    job_lease_s: int = Field(default=30, ge=3)
 
     temporal_host: str = "localhost:7233"
     temporal_task_queue: str = "card-queue"
 
-    llm_timeout_s: float = 120.0
-    llm_max_retries: int = 3
+    llm_timeout_s: float = Field(default=120.0, gt=0, allow_inf_nan=False)
+    llm_max_retries: int = Field(default=3, ge=1)
 
 
 settings = Settings()

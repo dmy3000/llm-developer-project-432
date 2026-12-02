@@ -1,32 +1,42 @@
 """Точка входа Temporal-воркера: регистрирует workflows + activities."""
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 
-from temporalio.client import Client
 from temporalio.worker import Worker
 
 from app.core.config import settings
+from app.core.db import close_pool, pool
 from app.core.logging import get_logger, setup_logging
 from app.temporal.activities import (
     critique_activity,
     extract_activity,
     generate_activity,
+    write_job_status,
 )
-from app.temporal.workflows import CardWorkflow
+from app.temporal.client import connect
+from app.temporal.workflows import CardWorkflow, JobCardWorkflow
 
 log = get_logger(__name__)
 
 
 async def main():
     setup_logging()
-    client = await Client.connect(settings.temporal_host)
-    worker = Worker(
-        client,
-        task_queue=settings.temporal_task_queue,
-        workflows=[CardWorkflow],
-        activities=[extract_activity, generate_activity, critique_activity],
-    )
-    log.info("temporal_worker_started", task_queue=settings.temporal_task_queue)
-    await worker.run()
+    client = await connect()
+    pool()
+    try:
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            worker = Worker(
+                client,
+                task_queue=settings.temporal_task_queue,
+                workflows=[CardWorkflow, JobCardWorkflow],
+                activities=[extract_activity, generate_activity, critique_activity, write_job_status],
+                activity_executor=executor,
+                max_concurrent_activities=4,
+            )
+            log.info("temporal_worker_started", task_queue=settings.temporal_task_queue)
+            await worker.run()
+    finally:
+        close_pool()
 
 
 if __name__ == "__main__":

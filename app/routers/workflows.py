@@ -1,6 +1,5 @@
 """Temporal-вариант через FastAPI: старт workflow, статус, сигналы."""
 import uuid
-from datetime import timedelta
 
 from fastapi import APIRouter, HTTPException
 from temporalio.client import Client, WorkflowExecutionStatus
@@ -8,14 +7,14 @@ from temporalio.service import RPCError, RPCStatusCode
 
 from app.core.config import settings
 from app.schemas import CardDraft, JobIn
+from app.temporal.client import RPC_TIMEOUT, connect
 
 router = APIRouter(tags=["workflows"])
-RPC_TIMEOUT = timedelta(seconds=5)
 
 
 async def _client() -> Client:
     try:
-        return await Client.connect(settings.temporal_host, connect_timeout=RPC_TIMEOUT)
+        return await connect()
     except RuntimeError as error:
         raise HTTPException(503, "Сервер Temporal недоступен") from error
 

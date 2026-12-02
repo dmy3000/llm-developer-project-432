@@ -1,0 +1,3 @@
+ALTER TABLE jobs
+    ADD COLUMN workflow_id TEXT UNIQUE,
+    ADD COLUMN status_revision INTEGER NOT NULL DEFAULT 0;

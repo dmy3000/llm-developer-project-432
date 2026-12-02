@@ -57,15 +57,16 @@ def _retryable(exc: Exception) -> bool:
     )
 
 
+def is_permanent_model_error(exc: Exception) -> bool:
+    return isinstance(exc, APIStatusError) and 400 <= exc.status_code < 500 and not _retryable(exc)
+
+
 async def run_agent(agent: Agent, prompt: str):
     """Запустить агента с ретраями: экспоненциальная задержка + jitter.
 
-    Ретраится только вызов LLM — не вся бизнес-задача (это работа очереди/workflow).
+    За повторы вызовов LLM отвечает клиент. За повторы шагов отвечает workflow.
     """
     max_attempts = settings.llm_max_retries
-    if max_attempts < 1:
-        raise ValueError("LLM_MAX_RETRIES должен быть не меньше 1")
-
     setup_llm()
     for attempt in range(1, max_attempts + 1):
         try:
