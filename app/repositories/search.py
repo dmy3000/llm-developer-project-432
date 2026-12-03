@@ -18,6 +18,7 @@ _FILTER = sql.SQL("""
     WHERE d.status = 'indexed'
       AND (%(document_id)s::text IS NULL OR f.document_id = %(document_id)s)
       AND (%(document_ids)s::text[] IS NULL OR f.document_id = ANY(%(document_ids)s))
+      AND (%(fragment_ids)s::text[] IS NULL OR f.document_id || ':' || f.ordinal = ANY(%(fragment_ids)s))
       AND (%(article)s::text IS NULL OR upper(f.article) = upper(%(article)s))
       AND (%(brand)s::text IS NULL OR upper(f.brand) = upper(%(brand)s))
 """)
@@ -98,6 +99,7 @@ class Filters:
     brand: str | None = None
     article: str | None = None
     document_ids: tuple[str, ...] | None = None
+    fragment_ids: tuple[str, ...] | None = None
 
 
 def vector_parameter(values: list[float]) -> str:
@@ -177,6 +179,7 @@ def _params(filters: Filters, limit: int) -> dict:
     return {
         "document_id": filters.document_id, "brand": filters.brand, "article": filters.article,
         "document_ids": list(filters.document_ids) if filters.document_ids is not None else None,
+        "fragment_ids": list(filters.fragment_ids) if filters.fragment_ids is not None else None,
         "limit": limit, "candidate_limit": min(max(limit * 4, 20), 200),
         "semantic_threshold": settings.search_semantic_threshold,
         "keyword_threshold": settings.search_keyword_threshold,
@@ -216,6 +219,21 @@ def source_contents(
         """,
         (document_ids, fragment_ids, article, article),
     ))
+
+
+def screening_fragments(conn: Connection, document_ids: list[str], limit: int) -> list[SearchHit]:
+    with conn.cursor(row_factory=dict_row) as cursor:
+        rows = cursor.execute(
+            """
+            SELECT f.document_id || ':' || f.ordinal AS id, f.document_id, d.filename, f.ordinal,
+                   f.content, 0.0::float8 AS score, f.page, f.page_kind, f.section, f.location, f.article, f.brand
+            FROM document_fragments f JOIN documents d ON d.id = f.document_id
+            WHERE d.status = 'indexed' AND f.document_id = ANY(%s)
+            ORDER BY f.document_id, f.ordinal LIMIT %s
+            """,
+            (document_ids, limit),
+        ).fetchall()
+    return [SearchHit.model_validate(row) for row in rows]
 
 
 def _search(conn: Connection, query: sql.Composable, params: dict) -> list[SearchHit]:

@@ -26,6 +26,10 @@ class Settings(BaseSettings):
     database_url: str = "postgresql://card:card@127.0.0.1:5433/card"
 
     document_max_bytes: int = Field(default=10 * 1024 * 1024, gt=0)
+    document_security_max_fragments: int = Field(default=400, gt=0, le=2000)
+    document_security_exclusion_threshold: int = Field(default=1, ge=0)
+    document_detector_max_calls: int = Field(default=6, ge=0, le=30)
+    document_detector_timeout_s: float = Field(default=12.0, gt=0, le=60, allow_inf_nan=False)
 
     embedding_model_id: str = "intfloat/multilingual-e5-small"
     embedding_revision: str = Field(

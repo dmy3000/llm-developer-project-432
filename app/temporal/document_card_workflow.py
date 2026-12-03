@@ -7,14 +7,18 @@ from temporalio.common import RetryPolicy
 from temporalio.exceptions import ActivityError, ApplicationError
 
 with workflow.unsafe.imports_passed_through():
+    from app.schemas.security import SecurityReason
     from app.temporal.activities import write_job_status
     from app.temporal.document_card_activities import (
         check_document_card_activity,
         document_card_inputs_ready,
         find_document_card_sources,
+        find_screened_document_card_sources,
         generate_document_card_activity,
         index_document_card_inputs,
         persist_document_card_decision,
+        record_document_security_review,
+        screen_document_card_inputs,
     )
 
 STATUS_TIMEOUT = timedelta(seconds=15)
@@ -38,6 +42,7 @@ class DocumentCardWorkflow:
     async def run(self, job_id: str, document_ids: list[str], hint: str | None, model_budget_s: int) -> str | None:
         self._job_id = job_id
         self._model_timeout = timedelta(seconds=model_budget_s)
+        self._protected = workflow.patched("document-security-v1")
         try:
             await self._write_status("parsing")
             await self._wait_for_documents(document_ids)
@@ -46,8 +51,11 @@ class DocumentCardWorkflow:
                 index_document_card_inputs, document_ids, start_to_close_timeout=INPUT_TIMEOUT,
                 retry_policy=ACTIVITY_RETRY,
             )
-            context_json = await self._find_sources(document_ids, hint, None, [])
-            await self._generate_and_check(document_ids, hint, context_json)
+            if self._protected:
+                await self._screen_and_generate(document_ids, hint)
+            else:
+                context_json = await self._find_sources(document_ids, hint, None, [])
+                await self._generate_and_check(document_ids, hint, context_json)
         except ActivityError as error:
             cause = error.cause
             message = cause.message if isinstance(cause, ApplicationError) and cause.non_retryable else None
@@ -84,12 +92,45 @@ class DocumentCardWorkflow:
 
     async def _find_sources(
         self, document_ids: list[str], hint: str | None, prior_json: str | None, missing: list[str],
-    ) -> str:
+    ) -> str | None:
         await self._write_status("searching")
+        if self._protected:
+            return await workflow.execute_activity(
+                find_screened_document_card_sources, args=[self._job_id, document_ids, hint, prior_json, missing],
+                start_to_close_timeout=timedelta(minutes=3), retry_policy=ACTIVITY_RETRY,
+            )
         return await workflow.execute_activity(
             find_document_card_sources, args=[document_ids, hint, prior_json, missing],
             start_to_close_timeout=timedelta(minutes=3), retry_policy=ACTIVITY_RETRY,
         )
+
+    async def _screen_and_generate(self, document_ids: list[str], hint: str | None) -> None:
+        try:
+            report = json.loads(await workflow.execute_activity(
+                screen_document_card_inputs, args=[self._job_id, document_ids],
+                start_to_close_timeout=INPUT_TIMEOUT, heartbeat_timeout=timedelta(seconds=15),
+                retry_policy=RetryPolicy(maximum_attempts=1),
+            ))
+        except ActivityError:
+            await self._security_review("screening_failed")
+            return
+        if report["review_reason"] is not None:
+            await self._security_review(report["review_reason"])
+            return
+        context_json = await self._find_sources(document_ids, hint, None, [])
+        if context_json is None:
+            await self._security_review("no_safe_sources")
+            return
+        await self._generate_and_check(document_ids, hint, context_json)
+
+    async def _security_review(self, reason: SecurityReason) -> None:
+        self._review_status = "needs_review"
+        self._revision += 1
+        await workflow.execute_activity(
+            record_document_security_review, args=[self._job_id, self._revision, self._attempt, reason],
+            start_to_close_timeout=STATUS_TIMEOUT, retry_policy=STATUS_RETRY,
+        )
+        self._status = "needs_review"
 
     async def _model_stage(self, stage, *args) -> str:
         return await workflow.execute_activity(
@@ -105,8 +146,14 @@ class DocumentCardWorkflow:
             self._attempt += 1
             await self._write_status("generating")
             generation = await self._model_stage(generate_document_card_activity, context_json, feedback)
+            if self._protected and json.loads(generation).get("security_issue"):
+                await self._security_review("unsafe_output")
+                return
             await self._write_status("critiquing")
             result = json.loads(await self._model_stage(check_document_card_activity, context_json, generation, document_ids))
+            if self._protected and result.get("security_issue"):
+                await self._security_review("unsafe_output")
+                return
             card = result["card"]
             if card is None:
                 failed_checks += 1
@@ -120,6 +167,9 @@ class DocumentCardWorkflow:
             if card["missing_fields"] and not supplemented:
                 supplemented = True
                 extended = await self._find_sources(document_ids, hint, context_json, card["missing_fields"])
+                if self._protected and extended is None:
+                    await self._security_review("no_safe_sources")
+                    return
                 if extended != context_json:
                     context_json = extended
                     feedback = ["Проверь добавленные источники по полям: " + ", ".join(card["missing_fields"])]

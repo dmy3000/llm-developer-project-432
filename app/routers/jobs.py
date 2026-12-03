@@ -101,7 +101,7 @@ async def create_document_job(
     return DocumentJobAccepted(id=job.id, workflow_id=job.workflow_id)
 
 
-@router.get("/jobs/{job_id}", response_model=JobOut)
+@router.get("/jobs/{job_id}", response_model=JobOut, response_model_exclude_unset=True)
 def get_job(job_id: str):
     with connection() as conn:
         job = jobs_repo.get_job(conn, job_id)

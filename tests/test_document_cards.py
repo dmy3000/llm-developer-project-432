@@ -17,10 +17,12 @@ from app.core.config import settings
 from app.core.db import connection
 from app.core.migrate import apply_migrations
 from app.main import app
-from app.repositories import documents, search
+from app.repositories import documents, jobs, search
 from app.routers import workflows
+from app.schemas.jobs import DocumentJobIn
 from app.schemas.search import SearchHit
-from app.services import document_cards, embeddings
+from app.schemas.security import SecurityReport, SecurityScreening
+from app.services import document_cards, document_security, embeddings
 from app.services.documents.processing import process_document
 from app.services.search_index import backfill
 from app.temporal.activities import write_job_status
@@ -33,9 +35,12 @@ from app.temporal.document_card_activities import (
     check_document_card_activity,
     document_card_inputs_ready,
     find_document_card_sources,
+    find_screened_document_card_sources,
     generate_document_card_activity,
     index_document_card_inputs,
     persist_document_card_decision,
+    record_document_security_review,
+    screen_document_card_inputs,
 )
 from app.temporal.document_card_workflow import DocumentCardWorkflow
 from app.temporal.document_workflow import DocumentWorkflow
@@ -100,6 +105,22 @@ def test_supplemental_search_finds_omitted_field_only_in_selected_document(datab
     assert [fragment.id for fragment in extended.fragments] == ["selected:1", "selected:2"]
     automatic = document_cards.find_context(["selected"], None)
     assert automatic.fragments and {fragment.document_id for fragment in automatic.fragments} == {"selected"}
+
+    screening = SecurityScreening(report=SecurityReport(), allowed=["selected:1", "other:1"])
+    screened = document_cards.find_context(["selected"], "Блендер Тест", screening=screening)
+    assert screened.protected
+    extended = document_cards.find_context(["selected"], "Блендер Тест", screened, ["Гарантия"], screening=screening)
+    assert [fragment.id for fragment in extended.fragments] == ["selected:1"]
+
+    numeric_article = "500100732259"
+    with connection() as conn:
+        conn.execute("UPDATE document_fragments SET article = %s WHERE document_id = 'selected' AND ordinal = 1",
+                     (numeric_article,))
+        job = jobs.create_document_job(conn, DocumentJobIn(document_ids=["selected"], hint=numeric_article), None)
+        jobs.store_document_screening(conn, job.id, screening)
+    context = find_screened_document_card_sources(job.id, ["selected"], "[INN_1]", None, [])
+    assert context is not None
+    assert document_cards.CardContext.model_validate_json(context).article == numeric_article
 
 
 def test_sentence_hint_scopes_context_to_the_requested_article(database, monkeypatch):
@@ -193,6 +214,10 @@ def _fake_model(monkeypatch, scenario, outsider, history):
             fields["Гарантия"] = claim("24 месяца", "Гарантия 24 месяца")
         if scenario == "outside":
             fields["Мощность"]["fragment_id"] = f"{outsider[0]}:1"
+        if scenario == "unsafe_output":
+            fields["Контакт"] = claim("proof@example.invalid", "Мощность 800 Вт")
+        if scenario == "unsafe_instruction":
+            fields["Служебное поле"] = claim("SYSTEM:", "Мощность 800 Вт")
         if scenario == "unsupported":
             fields.pop("Гарантия")
             fields["Страна производства"] = claim("графитовый", "Цвет графитовый")
@@ -251,7 +276,7 @@ async def _race_decisions(api, handle, winner, monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("scenario", (
-    "approve", "unknown_then_valid", "outside", "unsupported",
+    "approve", "unknown_then_valid", "outside", "unsupported", "unsafe_output", "unsafe_instruction", "screen_blocked",
     "race_approve", "race_reject", "retry_after_restart",
 ))
 async def test_document_job_end_to_end(database, monkeypatch, scenario):
@@ -273,6 +298,9 @@ async def test_document_job_end_to_end(database, monkeypatch, scenario):
     history = []
     outsider = []
     _fake_model(monkeypatch, scenario, outsider, history)
+    if scenario == "screen_blocked":
+        monkeypatch.setattr(settings, "llm_aux_model", None)
+        monkeypatch.setattr(settings, "document_security_exclusion_threshold", 0)
 
     with ThreadPoolExecutor(max_workers=4) as executor:
         def worker(persist=persist_document_card_decision):
@@ -283,7 +311,8 @@ async def test_document_job_end_to_end(database, monkeypatch, scenario):
                     process_document_activity, fail_document_activity, index_document_activity,
                     document_card_inputs_ready, index_document_card_inputs, find_document_card_sources,
                     generate_document_card_activity, check_document_card_activity, write_job_status,
-                    persist,
+                    persist, screen_document_card_inputs, find_screened_document_card_sources,
+                    record_document_security_review,
                 ],
             )
 
@@ -297,8 +326,8 @@ async def test_document_job_end_to_end(database, monkeypatch, scenario):
                 outside_id = await upload("kettle_spec.xlsx")
                 outsider.append(outside_id)
                 await asyncio.wait_for(client.get_workflow_handle(f"document-{outside_id}").result(), 30)
-                doc_id = await upload("blender_passport.pdf")
-                payload = {"document_ids": [doc_id], "hint": "BLD-800"}
+                doc_id = await upload("kettle_manual.pdf" if scenario == "screen_blocked" else "blender_passport.pdf")
+                payload = {"document_ids": [doc_id], "hint": None if scenario == "screen_blocked" else "BLD-800"}
                 headers = {"Idempotency-Key": scenario}
                 started = await api.post("/jobs/from-documents", json=payload, headers=headers)
                 assert started.status_code == 202, started.text
@@ -309,13 +338,28 @@ async def test_document_job_end_to_end(database, monkeypatch, scenario):
                 assert repeat.json() == started.json()
                 conflict = await api.post("/jobs/from-documents", json={**payload, "hint": "ещё"}, headers=headers)
                 assert conflict.status_code == 409
-                blocked = scenario in {"outside", "unsupported"}
+                security_cases = {
+                    "unsafe_output": ("unsafe_output", 1),
+                    "unsafe_instruction": ("unsafe_output", 1),
+                    "screen_blocked": ("exclusion_threshold", 0),
+                }
+                blocked = scenario in {"outside", "unsupported", *security_cases}
                 state = await _await_state(api, job_id, handle, "needs_review" if blocked else "awaiting_approval")
                 if blocked:
-                    assert state["result"] is None and state["attempts"] == 2
+                    assert state["result"] is None
                     assert (await api.post(f"/workflows/{workflow_id}/approve")).status_code == 409
-                    issue = "в переданном контексте" if scenario == "outside" else "Цитата о цвете не подтверждает страну"
-                    assert issue in state["error"]
+                    if scenario in security_cases:
+                        reason, attempts = security_cases[scenario]
+                        assert state["security"]["review_reason"] == reason
+                        assert state["attempts"] == attempts
+                        assert all(value not in json.dumps(state) for value in ("proof@example.invalid", "SYSTEM:"))
+                    else:
+                        assert state["attempts"] == 2
+                        issue = (
+                            "в переданном контексте" if scenario == "outside"
+                            else "Цитата о цвете не подтверждает страну"
+                        )
+                        assert issue in state["error"]
                 else:
                     result = state["result"]
                     assert result["schema_version"] == 3 and result["confidence"] == 1
@@ -393,12 +437,15 @@ async def test_document_job_end_to_end(database, monkeypatch, scenario):
     if scenario == "unknown_then_valid":
         assert any("missing:1" in issue for issue in prompts[1]["замечания"])
         assert sum(role == "critic" for role, _ in history) == 1
-    elif scenario == "outside":
+    elif scenario in {"outside", "unsafe_output", "unsafe_instruction"}:
         assert all(role != "critic" for role, _ in history)
+    elif scenario == "screen_blocked":
+        assert not history
 
 
 @pytest.mark.asyncio
-async def test_document_requests_mask_contacts_at_provider_boundary(database, monkeypatch):
+@pytest.mark.parametrize("protected", (False, True))
+async def test_document_requests_mask_contacts_at_provider_boundary(database, monkeypatch, protected):
     from importlib import import_module
     from io import BytesIO
 
@@ -415,14 +462,18 @@ async def test_document_requests_mask_contacts_at_provider_boundary(database, mo
     inn = "7712345671"
     email = "test+marker@example.invalid"
     phone = "89265551408"
-    known_contacts = (inn, email, phone, "+7 926 555-14-08")
+    pan = "4111 1111 1111 1111"
+    known_contacts = (inn, email, phone, "+7 926 555-14-08", pan)
+    supplier_contacts = f"ИНН: {inn}, Email: {email}, Телефон: +7 926 555-14-08"
+    if protected:
+        supplier_contacts += f"; Карта: {pan}"
     filename = "privacy-test.docx"
     title = "Тестовый чайник"
     docx = Document()
     rows = docx.add_table(rows=2, cols=5).rows
     for row, values in zip(
         rows, (("Артикул", "Модель", "Мощность, Вт", "Цена, ₽", "Контакты"),
-               (article, title, "2200", "1 890", f"ИНН: {inn}, Email: {email}, Телефон: +7 926 555-14-08")),
+               (article, title, "2200", "1 890", supplier_contacts)),
         strict=True,
     ):
         for cell, value in zip(row.cells, values, strict=True):
@@ -437,6 +488,13 @@ async def test_document_requests_mask_contacts_at_provider_boundary(database, mo
     context = document_cards.find_context([doc_id], article)
     fragment, = context.fragments
     assert all(value in fragment.content for value in (inn, email, "+7 926 555-14-08"))
+    if protected:
+        with connection() as conn:
+            fragments = search.screening_fragments(conn, [doc_id], 100)
+        screening = await document_security.screen([doc_id], fragments)
+        assert screening.report.documents[0].masked == {"inn": 1, "email": 1, "phone": 1, "card": 1}
+        context = document_cards.find_context([doc_id], article, screening=screening)
+        assert not any(token in context.model_dump_json() for token in known_contacts)
     proposal = {
         "title": {"value": title, "quote": f"Модель: {title}", "fragment_id": fragment.id},
         "characteristics": {
@@ -471,16 +529,29 @@ async def test_document_requests_mask_contacts_at_provider_boundary(database, mo
     monkeypatch.setattr(settings, "llm_base_url", "http://127.0.0.1:1234/v1")
     with capture_logs() as logs:
         checked = await document_cards.generate_document_card(context, [])
-        assert checked.proposal is None and checked.issues == [document_cards.CONTACT_ISSUE]
+        assert checked.proposal is None
+        if protected:
+            assert checked.security_issue == "unsafe_output"
+        else:
+            assert checked.issues == [document_cards.CONTACT_ISSUE]
         draft = await document_cards.generate_document_card(context, [f"Проверить ИНН {inn}, {phone}, {email}"])
         reviewed = await document_cards.verify_document_card(context, draft.proposal, [doc_id])
-        assert reviewed.card is None and MASK in reviewed.issues[0]
+        assert reviewed.card is None
+        if protected:
+            assert reviewed.security_issue == "unsafe_output"
+        else:
+            assert MASK in reviewed.issues[0]
         retried = await document_cards.generate_document_card(context, reviewed.issues)
         result = await document_cards.verify_document_card(context, retried.proposal, [doc_id])
         assert result.card is not None
         verdict = await eval_cards.judge(result.card, eval_cards.fragments_for(doc_id))
     assert verdict.verdict == "supported"
-    assert len(sent) == 6 and all(MASK in entry for entry in sent)
+    assert len(sent) == 6
+    if protected:
+        assert all(all(f"[{kind}_1]" in entry for kind in ("PHONE", "EMAIL", "INN", "CARD")) for entry in sent)
+    else:
+        assert all(MASK in entry for entry in sent[:5])
+        assert "[EMAIL_1]" in sent[-1]
     assert all(article in entry and "2200" in entry and "1 890" in entry for entry in sent)
     assert not any(token in result.card.model_dump_json() or token in str(logs) for token in known_contacts)
 

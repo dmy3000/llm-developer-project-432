@@ -29,13 +29,14 @@ from app.core.config import settings
 from app.core.db import close_pool, connection
 from app.core.logging import setup_logging
 from app.llm.client import run_agent
-from app.llm.privacy import redact_payload
+from app.llm.privacy import ContactMasker, redact_payload
 from app.schemas.cards import (
     PRODUCT_TITLE_FIELD,
     DocumentCard,
     FragmentReference,
     field_key,
 )
+from app.services.document_security import suspicious_text
 from app.services.json_utils import JsonResponseError, read_json_object
 from app.services.table_evidence import table_support
 
@@ -170,9 +171,12 @@ def _judge_payload(card: DocumentCard, fragments: dict[str, dict]) -> dict:
         source.fragment_id: fragments[source.fragment_id]["content"]
         for source in card.sources
         if source.fragment_id in fragments and valid_citation(source, fragments[source.fragment_id])
+        and not suspicious_text(fragments[source.fragment_id]["content"])
     }
-    return redact_payload({"card": card.model_dump(mode="json"), "fragments": cited},
-                          known_from=[fragment["content"] for fragment in fragments.values()])
+    masker = ContactMasker()
+    for fragment in fragments.values():
+        masker.mask(fragment["content"])
+    return masker.payload({"card": card.model_dump(mode="json"), "fragments": cited})
 
 
 async def judge(card: DocumentCard, fragments: dict[str, dict]) -> JudgeVerdict:

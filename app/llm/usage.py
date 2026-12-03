@@ -18,9 +18,20 @@ from app.core.config import ModelRate, settings
 from app.core.logging import get_logger
 
 Role = Literal["main", "aux", "judge"]
+Operation = Literal["injection_detector"]
 log = get_logger(__name__)
 WRITE_TIMEOUT_S = 1.0
 _write_slots = BoundedSemaphore(2)
+
+
+@dataclass
+class ModelCallBudget:
+    limit: int
+    used: int = 0
+
+    @property
+    def remaining(self) -> int:
+        return self.limit - self.used
 
 
 @dataclass(frozen=True)
@@ -94,24 +105,25 @@ async def _write_rows(rows: list[tuple]) -> None:
             """
             INSERT INTO llm_usage
               (job_id, request_id, model, role, input_tokens, output_tokens, cost_usd,
-               duration_ms, outcome, created_at)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+               duration_ms, outcome, created_at, operation)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             """,
             rows,
         )
 
 
-async def record_calls(recording: list[ModelCall], role: Role) -> None:
+async def record_calls(recording: list[ModelCall], role: Role, operation: Operation | None = None) -> None:
     if not recording:
         return
     context = get_contextvars()
     rows = []
     for call in recording:
         cost = cost_usd(settings.llm_rates.get(call.model), call.input_tokens, call.output_tokens)
-        log.info("llm_call", model=call.model, role=role, input_tokens=call.input_tokens,
+        log.info("llm_call", model=call.model, role=role, operation=operation, input_tokens=call.input_tokens,
                  output_tokens=call.output_tokens, duration_ms=call.duration_ms, outcome=call.outcome)
         rows.append((context.get("job_id"), context.get("request_id"), call.model, role,
-                     call.input_tokens, call.output_tokens, cost, call.duration_ms, call.outcome, call.created_at))
+                     call.input_tokens, call.output_tokens, cost, call.duration_ms, call.outcome, call.created_at,
+                     operation))
     task = asyncio.current_task()
     if task is not None and task.cancelling():
         log.warning("llm_usage_write_skipped", call_count=len(rows), reason="cancelled")

@@ -38,6 +38,7 @@ def ready():
                   AND EXISTS (SELECT 1 FROM schema_migrations WHERE version = '0008_document_decisions')
                   AND to_regclass(format('%I.llm_usage', current_schema())) IS NOT NULL
                   AND EXISTS (SELECT 1 FROM schema_migrations WHERE version = '0009_llm_usage')
+                  AND EXISTS (SELECT 1 FROM schema_migrations WHERE version = '0010_document_security')
                 """
             ).fetchone()
     except UndefinedTable:

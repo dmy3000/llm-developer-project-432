@@ -3,6 +3,7 @@ from typing import Annotated
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
 from app.schemas.cards import CardResult
+from app.schemas.security import SecurityReport
 
 
 class JobIn(BaseModel):
@@ -36,3 +37,4 @@ class JobOut(BaseModel):
     attempts: int
     result: CardResult | None = None
     error: str | None = None
+    security: SecurityReport | None = None

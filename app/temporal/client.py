@@ -7,6 +7,7 @@ from temporalio.common import WorkflowIDConflictPolicy, WorkflowIDReusePolicy
 from temporalio.exceptions import WorkflowAlreadyStartedError
 
 from app.core.config import settings
+from app.llm.privacy import ContactMasker
 from app.temporal.tracing import TraceClient
 
 RPC_TIMEOUT = timedelta(seconds=5)
@@ -52,7 +53,7 @@ async def start_document_card_workflow(job_id: str, workflow_id: str, document_i
     model_budget = ceil((settings.llm_timeout_s + 10) * settings.llm_max_retries)
     try:
         await client.start_workflow(
-            "DocumentCardWorkflow", args=[job_id, document_ids, hint, model_budget],
+            "DocumentCardWorkflow", args=[job_id, document_ids, ContactMasker().payload(hint), model_budget],
             id=workflow_id, task_queue=settings.temporal_task_queue, rpc_timeout=RPC_TIMEOUT,
             id_conflict_policy=WorkflowIDConflictPolicy.USE_EXISTING,
             id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE,

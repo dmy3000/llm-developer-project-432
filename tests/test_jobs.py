@@ -227,7 +227,7 @@ def test_readiness_distinguishes_schema_versions(database, tmp_path):
             "0006_embedding_revision", "0007_document_jobs", "0008_document_decisions",
         ]
         assert http.get("/health/ready").status_code == 503
-        assert apply_migrations(database) == ["0009_llm_usage"]
+        assert apply_migrations(database) == ["0009_llm_usage", "0010_document_security"]
         assert apply_migrations(database) == []
         assert http.get("/health/ready").status_code == 200
         assert http.get("/jobs/before-documents").json()["result"] == old_card

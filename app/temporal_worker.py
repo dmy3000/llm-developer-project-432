@@ -23,9 +23,12 @@ from app.temporal.document_card_activities import (
     check_document_card_activity,
     document_card_inputs_ready,
     find_document_card_sources,
+    find_screened_document_card_sources,
     generate_document_card_activity,
     index_document_card_inputs,
     persist_document_card_decision,
+    record_document_security_review,
+    screen_document_card_inputs,
 )
 from app.temporal.document_card_workflow import DocumentCardWorkflow
 from app.temporal.document_workflow import DocumentWorkflow
@@ -52,6 +55,7 @@ async def main():
                     document_card_inputs_ready, index_document_card_inputs, find_document_card_sources,
                     generate_document_card_activity, check_document_card_activity,
                     persist_document_card_decision,
+                    screen_document_card_inputs, find_screened_document_card_sources, record_document_security_review,
                 ],
                 activity_executor=executor,
                 max_concurrent_activities=4,

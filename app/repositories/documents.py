@@ -46,15 +46,16 @@ def get_many(conn: Connection, document_ids: list[str]) -> list[DocumentOut]:
     return [DocumentOut.model_validate(row) for row in rows]
 
 
-def search_headings(conn: Connection, document_ids: list[str]) -> list[str]:
+def search_headings(conn: Connection, document_ids: list[str], fragment_ids: tuple[str, ...] | None = None) -> list[str]:
     rows = conn.execute(
         """
         SELECT d.filename, f.section, left(f.content, 180)
         FROM document_fragments f JOIN documents d ON d.id = f.document_id
         WHERE d.status = 'indexed' AND d.id = ANY(%s) AND f.ordinal <= 2
+          AND (%s::text[] IS NULL OR f.document_id || ':' || f.ordinal = ANY(%s))
         ORDER BY d.filename, d.id, f.ordinal
         """,
-        (document_ids,),
+        (document_ids, list(fragment_ids) if fragment_ids is not None else None, list(fragment_ids or ())),
     )
     return list(dict.fromkeys(
         " ".join(dict.fromkeys((filename.rsplit(".", 1)[0].replace("_", " "), section, excerpt)))

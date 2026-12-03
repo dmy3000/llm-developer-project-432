@@ -20,7 +20,14 @@ from openai import APIConnectionError, APIStatusError, APITimeoutError, AsyncOpe
 from app.agents.prompts import structured_card_agent
 from app.core.config import settings
 from app.core.logging import get_logger
-from app.llm.usage import MeteredHttpClient, Role, calls, record_calls
+from app.llm.usage import (
+    MeteredHttpClient,
+    ModelCallBudget,
+    Operation,
+    Role,
+    calls,
+    record_calls,
+)
 
 log = get_logger(__name__)
 
@@ -65,7 +72,10 @@ def is_permanent_model_error(exc: Exception) -> bool:
     return isinstance(exc, APIStatusError) and 400 <= exc.status_code < 500 and not _retryable(exc)
 
 
-async def run_agent(agent: Agent, prompt: str, *, role: Role = "main", deadline: float | None = None):
+async def run_agent(
+    agent: Agent, prompt: str, *, role: Role = "main", deadline: float | None = None,
+    operation: Operation | None = None, budget: ModelCallBudget | None = None,
+):
     """Запустить агента с ретраями: экспоненциальная задержка + jitter.
 
     За повторы вызовов LLM отвечает клиент. За повторы шагов отвечает workflow.
@@ -77,19 +87,25 @@ async def run_agent(agent: Agent, prompt: str, *, role: Role = "main", deadline:
     recording = []
     token = calls.set(recording)
     try:
+        max_attempts = settings.llm_max_retries
+        if budget is not None:
+            max_attempts = min(max_attempts, budget.remaining)
         async with asyncio.timeout_at(deadline):
-            return await _run_with_retries(agent, prompt)
+            return await _run_with_retries(agent, prompt, max_attempts, single_turn=budget is not None)
     finally:
         calls.reset(token)
-        await record_calls(recording, role)
+        if budget is not None:
+            budget.used += len(recording)
+        await record_calls(recording, role, operation)
 
 
-async def _run_with_retries(agent: Agent, prompt: str):
-    max_attempts = settings.llm_max_retries
+async def _run_with_retries(agent: Agent, prompt: str, max_attempts: int, *, single_turn: bool):
+    # Один проход агента соответствует одному запросу детектора к модели.
+    run_options = {"max_turns": 1} if single_turn else {}
     for attempt in range(1, max_attempts + 1):
         try:
             result = await asyncio.wait_for(
-                Runner.run(agent, prompt), timeout=settings.llm_timeout_s
+                Runner.run(agent, prompt, **run_options), timeout=settings.llm_timeout_s
             )
             return result.final_output
         except Exception as exc:

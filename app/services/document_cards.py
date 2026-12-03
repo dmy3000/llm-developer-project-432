@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, Validation
 from app.agents.prompts import document_critic_agent, document_generator_agent
 from app.core.db import connection
 from app.llm import client as llm
-from app.llm.privacy import redact_payload
+from app.llm.privacy import ContactMasker, redact_payload
 from app.repositories import documents, search
 from app.schemas.cards import (
     MAX_TITLE_LENGTH,
@@ -21,7 +21,9 @@ from app.schemas.cards import (
     field_key,
 )
 from app.schemas.search import SearchHit
+from app.schemas.security import SecurityReason, SecurityScreening
 from app.services import embeddings
+from app.services.document_security import unsafe_output
 from app.services.json_utils import JsonResponseError, read_json_object
 from app.services.structured import GENERAL_FIELDS, product_profile
 from app.services.table_evidence import table_support
@@ -80,17 +82,20 @@ class Proposal(BaseModel):
 class Generation(BaseModel):
     proposal: Proposal | None = None
     issues: list[str] = Field(default_factory=list)
+    security_issue: SecurityReason | None = None
 
 
 class Verification(BaseModel):
     card: DocumentCard | None = None
     issues: list[str] = Field(default_factory=list)
+    security_issue: SecurityReason | None = None
 
 
 class CardContext(BaseModel):
     fragments: list[SearchHit]
     article: str | None = None
     profile: list[str] | None = None
+    protected: bool = False
 
 
 class TargetArticleError(ValueError):
@@ -154,17 +159,27 @@ def find_context(
     hint: str | None,
     prior: CardContext | None = None,
     missing: list[str] | None = None,
+    *,
+    screening: SecurityScreening | None = None,
 ) -> CardContext:
+    allowed = tuple(screening.allowed) if screening is not None else None
+    protected = screening is not None
+
+    def safe_fragments(fragments: list[SearchHit]) -> list[SearchHit]:
+        if screening is None:
+            return fragments
+        return [fragment.model_copy(update=screening.masked_fields.get(fragment.id, {})) for fragment in fragments]
+
     model = embeddings.model_version()
     with connection() as conn:
         search.require_revision(conn, model)
-        titles = documents.search_headings(conn, document_ids)
+        titles = documents.search_headings(conn, document_ids, allowed)
         article = (
             _target_article(hint, search.document_articles(conn, document_ids))
             if prior is None and hint else None
         )
     base = hint or (titles[0] if titles else "")
-    filters = search.Filters(document_ids=tuple(document_ids))
+    filters = search.Filters(document_ids=tuple(document_ids), fragment_ids=allowed)
     if prior is None:
         profiles = {
             product_profile(re.sub(r"\bблендер(?:ы|ов)\b", "блендер", title.casefold()))
@@ -173,34 +188,39 @@ def find_context(
         profiles.discard(GENERAL_FIELDS)
         profile = list(profiles.pop()) if len(profiles) == 1 else None
         if article:
-            filters = search.Filters(document_ids=tuple(document_ids), article=article)
+            if protected and ContactMasker().mask(article, product_identifier=True)[1]:
+                return CardContext(fragments=[], profile=profile, protected=True)
+            filters = search.Filters(document_ids=tuple(document_ids), article=article, fragment_ids=allowed)
             with connection() as conn:
                 exact = search.exact_article(conn, article, filters, LOOKUP_LIMIT)
             return CardContext(
-                fragments=_add_sources([], exact or [], FIRST_CONTEXT_BYTES), article=article, profile=profile,
+                fragments=_add_sources([], safe_fragments(exact or []), FIRST_CONTEXT_BYTES),
+                article=article, profile=profile, protected=protected,
             )
         queries = [hint] if hint else titles
     else:
         if prior.article:
-            filters = search.Filters(document_ids=tuple(document_ids), article=prior.article)
+            filters = search.Filters(document_ids=tuple(document_ids), article=prior.article, fragment_ids=allowed)
         queries = [f"{base} {label}" for label in missing or []]
 
     candidates = []
     for query in queries:
         vector = embeddings.encoder().query(query)
         with connection() as conn:
-            candidates.extend(search.hybrid(conn, query, vector, model, filters, LOOKUP_LIMIT))
+            candidates.extend(safe_fragments(search.hybrid(conn, query, vector, model, filters, LOOKUP_LIMIT)))
     if prior is None:
-        return CardContext(fragments=_add_sources([], candidates, FIRST_CONTEXT_BYTES), profile=profile)
+        return CardContext(fragments=_add_sources([], candidates, FIRST_CONTEXT_BYTES), profile=profile, protected=protected)
     return CardContext(
         fragments=_add_sources(prior.fragments, candidates, CONTEXT_BYTES),
         article=prior.article,
         profile=prior.profile,
+        protected=protected,
     )
 
 
 async def generate_document_card(context: CardContext, feedback: list[str]) -> Generation:
     sources = _sources(context.fragments)
+    model_data = {"артикул": context.article, "источники": sources, "замечания": feedback}
     if any("row" in fragment.location for fragment in context.fragments):
         table_instruction = (
             "В таблице связывай число с единицей из заголовка той же колонки. "
@@ -219,7 +239,7 @@ async def generate_document_card(context: CardContext, feedback: list[str]) -> G
         + table_instruction
         + "Для гарантии просмотри отдельный раздел гарантийных обязательств. "
         "Если у гарантии, режима или значения есть ограничение, добавь его в value и quote.\n"
-        + _json(redact_payload({"артикул": context.article, "источники": sources, "замечания": feedback}))
+        + _json(ContactMasker().payload(model_data) if context.protected else redact_payload(model_data))
     )
     raw = await llm.run_agent(document_generator_agent, prompt)
     try:
@@ -232,6 +252,8 @@ async def generate_document_card(context: CardContext, feedback: list[str]) -> G
             return Generation(issues=["Поле title должно быть объектом с полями value, fragment_id и quote"])
         return Generation(issues=["Верните characteristics как словарь значений с fragment_id и quote"])
     claims = proposal.model_dump()
+    if context.protected and unsafe_output(claims):
+        return Generation(security_issue="unsafe_output")
     if claims != redact_payload(claims, known_from=sources):
         return Generation(issues=[CONTACT_ISSUE])
     return Generation(proposal=proposal)
@@ -263,9 +285,9 @@ def validate_references(
             issues.append(f"{field} — ссылка {claim.fragment_id} отсутствует в переданном контексте")
         elif context.article and (fragment.article or "").casefold() != context.article.casefold():
             issues.append(f"{field} — ссылка относится к другому товару. Нужен артикул {context.article}")
-        elif found is None or found != fragment.content:
+        elif found is None or (not context.protected and found != fragment.content):
             issues.append(f"{field} — фрагмент {claim.fragment_id} недоступен в выбранных документах")
-        elif quote not in _normalize(fragment.content):
+        elif quote not in _normalize(fragment.content) or quote not in _normalize(found):
             issues.append(f"{field} — цитата не найдена в указанном фрагменте")
         else:
             table = table_support(field, value, quote, _normalize(fragment.content), fragment.location)
@@ -331,10 +353,14 @@ async def verify_document_card(
 ) -> Verification:
     sources = _sources(context.fragments)
     claims = proposal.model_dump()
+    if context.protected and unsafe_output(claims):
+        return Verification(security_issue="unsafe_output")
     if claims != redact_payload(claims, known_from=sources):
         return Verification(issues=[CONTACT_ISSUE])
     references, issues = await asyncio.to_thread(validate_references, context, proposal, document_ids)
     if issues:
+        if context.protected and unsafe_output(issues):
+            return Verification(security_issue="unsafe_output")
         return Verification(issues=redact_payload(issues, known_from=sources))
     complete, issue = _include_warranty_conditions(context, proposal)
     if issue is not None:
@@ -342,16 +368,21 @@ async def verify_document_card(
     if complete is not proposal:
         proposal = complete
         claims = complete.model_dump()
+        if context.protected and unsafe_output(claims):
+            return Verification(security_issue="unsafe_output")
         if claims != redact_payload(claims, known_from=sources):
             return Verification(issues=[CONTACT_ISSUE])
         references, issues = await asyncio.to_thread(validate_references, context, proposal, document_ids)
         if issues:
+            if context.protected and unsafe_output(issues):
+                return Verification(security_issue="unsafe_output")
             return Verification(issues=redact_payload(issues, known_from=sources))
-    prompt = _json(redact_payload({
+    model_data = {
         "артикул": context.article,
         "утверждения": claims,
         "источники": sources,
-    }))
+    }
+    prompt = _json(ContactMasker().payload(model_data) if context.protected else redact_payload(model_data))
     raw = await llm.run_agent(document_critic_agent, prompt, role="aux")
     try:
         report = CritiqueReport.model_validate(read_json_object(raw))
@@ -359,6 +390,8 @@ async def verify_document_card(
         return Verification(issues=["Критик не подтвердил карточку в установленном формате"])
     if report.verdict != "approve" or report.issues:
         issues = report.issues[:4] or ["Критик не подтвердил утверждения карточки"]
+        if context.protected and unsafe_output(issues):
+            return Verification(security_issue="unsafe_output")
         return Verification(issues=redact_payload(issues, known_from=sources))
 
     characteristics = {field: claim.value for field, claim in proposal.characteristics.items()}
@@ -381,6 +414,8 @@ async def verify_document_card(
         confidence=(len(profile) - len(missing)) / len(profile),
     )
     card_data = card.model_dump()
+    if context.protected and unsafe_output(card_data):
+        return Verification(security_issue="unsafe_output")
     if card_data != redact_payload(card_data, known_from=sources):
         return Verification(issues=[CONTACT_ISSUE])
     return Verification(card=card)
