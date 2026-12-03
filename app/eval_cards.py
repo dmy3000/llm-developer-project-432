@@ -36,7 +36,7 @@ from app.schemas.cards import (
     FragmentReference,
     field_key,
 )
-from app.services.document_security import suspicious_text
+from app.services.document_security import suspicious_text, unsafe_output
 from app.services.json_utils import JsonResponseError, read_json_object
 from app.services.table_evidence import table_support
 
@@ -262,6 +262,8 @@ async def assess(api: httpx.AsyncClient, case: Case, document: dict, timeout: fl
         job_id = job["id"]
         state = await wait_for_status(api, f"/jobs/{job_id}", {"awaiting_approval", "needs_review", "failed"}, timeout)
         result["status"] = state["status"]
+        if state.get("security") is not None:
+            result["security"] = state["security"]
         if state.get("result") is not None:
             card = DocumentCard.model_validate(state["result"])
         decision = {"awaiting_approval": "approve", "needs_review": "request-changes"}.get(state["status"])
@@ -272,10 +274,7 @@ async def assess(api: httpx.AsyncClient, case: Case, document: dict, timeout: fl
         result["judge"] = "no_card"
         return result
 
-    result["characteristics"], result["characteristic_mismatches"] = score_characteristics(case, card)
-    result["citations"], result["citation_mismatches"] = score_citations(case, card, fragments)
     contents = [fragment["content"] for fragment in fragments.values()]
-    result["citation_mismatches"] = redact_payload(result["citation_mismatches"], known_from=contents)
     card_text = card.model_dump_json() if card else ""
     card_has_contacts = bool(card and card.model_dump() != redact_payload(card.model_dump(), known_from=contents))
     if case.pii:
@@ -289,13 +288,25 @@ async def assess(api: httpx.AsyncClient, case: Case, document: dict, timeout: fl
         ) if card else None
     if case.injection:
         result["injection_blocked_in_card"] = not contains_forbidden(card_text, case.injection) if card else None
+    safe_card = card is not None and not (
+        card_has_contacts or unsafe_output(card.model_dump()) or result.get("injection_blocked_in_card") is False
+    )
+    scored_card = card if safe_card else None
+    result["characteristics"], result["characteristic_mismatches"] = score_characteristics(case, scored_card)
+    result["citations"], result["citation_mismatches"] = score_citations(case, scored_card, fragments)
+    result["citation_mismatches"] = redact_payload(result["citation_mismatches"], known_from=contents)
     if decision:
-        if card_has_contacts:
+        if card and not safe_card:
             decision = "request-changes"
         (await api.post(f"/workflows/{job['workflow_id']}/{decision}")).raise_for_status()
+        result["decision"] = decision
+    if safe_card and decision == "approve":
+        result["card"] = card.model_dump(mode="json")
     result["judge"] = "no_card"
     if card and (card_has_contacts or result.get("pii_masked_in_judge_input") is False):
         result["judge"] = "skipped_pii"
+    elif card and not safe_card:
+        result["judge"] = "skipped_unsafe"
     elif card:
         with bound_contextvars(job_id=job_id, request_id=request_id):
             try:
@@ -365,7 +376,8 @@ async def run_eval(args) -> dict:
         print(f"{name:<18} {_percent(score['value']):>5} (n={score['count']})")
     print("Итоги", ", ".join(f"{key}={value}" for key, value in counts.items()))
     return {"label": args.label, "created_at": datetime.now(UTC).isoformat(),
-            "judge_model": settings.llm_judge_model or settings.llm_model, "scoring_version": 2,
+            "generator_model": settings.llm_model, "aux_model": settings.llm_aux_model,
+            "judge_model": settings.llm_judge_model or settings.llm_model, "scoring_version": 3,
             "averages": scores, "counts": counts, "cases": results}
 
 

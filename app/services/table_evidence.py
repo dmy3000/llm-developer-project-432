@@ -56,12 +56,18 @@ def table_support(field: str, value: str, quote: str, content: str, location: di
             return _quotes_cell(quote, brand[0][0]) and _quotes_cell(quote, model[0][0])
         return None
 
-    quantity = _quantity(value)
-    if quantity is None:
-        return None
     header = field_key(field)
     unit = HEADER_UNIT.fullmatch(header)
     label = _label(unit["field"] if unit else header)
+    quantity = _quantity(value)
+    if quantity is None:
+        quoted_labels = {
+            cell_label for part, cell_label, _, cell in cells
+            if _quotes_cell(quote, part) and _contains(cell, value)
+        }
+        if quoted_labels and label not in quoted_labels:
+            return False
+        return None
     matching = [cell for cell in cells if cell[1] == label]
     if not matching:
         return False if quantity[1] and any(cell[2] == quantity[1] for cell in cells) else None

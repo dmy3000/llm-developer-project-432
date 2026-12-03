@@ -25,7 +25,7 @@ from app.schemas.security import SecurityReason, SecurityScreening
 from app.services import embeddings
 from app.services.document_security import unsafe_output
 from app.services.json_utils import JsonResponseError, read_json_object
-from app.services.structured import GENERAL_FIELDS, product_profile
+from app.services.structured import BLENDER_FIELDS, GENERAL_FIELDS, product_profile
 from app.services.table_evidence import table_support
 
 CONTEXT_BYTES = 10_000
@@ -227,15 +227,24 @@ async def generate_document_card(context: CardContext, feedback: list[str]) -> G
             "Для названия можно соединить бренд и модель из одной строки, процитировав оба поля. "
         )
     else:
-        table_instruction = "По возможности бери написание значения из строки таблицы. "
+        table_instruction = (
+            "Если свойство дано в перечне параметров, скопируй в quote название и значение из одной записи. "
+            "В value скопируй само значение дословно, сохраняя написание и словоформу. "
+        )
+    field_instruction = (
+        "Для блендера используй названия Модель, Мощность, Количество скоростей, Материал ножки, Гарантия, "
+        "если они подтверждены. "
+        if context.profile == list(BLENDER_FIELDS) else
+        "Для свойств сохраняй названия полей из источника без уточнений от себя. "
+    )
     prompt = (
         "Верни JSON с двумя полями. Поле title — объект с дословным названием до 60 символов, ID и цитатой. "
         "Каждое свойство в characteristics — такой же объект из трёх строк. Структура ответа:\n"
         '{"title":{"value":"…","fragment_id":"…","quote":"…"},'
         '"characteristics":{"название свойства":{"value":"…","fragment_id":"…","quote":"…"}}}\n'
-        "Ключ characteristics — понятное название свойства. Для блендера используй названия "
-        "Модель, Мощность, Количество скоростей, Материал ножки, Гарантия, если они подтверждены. "
-        "Дополнительные подтверждённые характеристики допустимы. "
+        "Ключ characteristics — понятное название свойства. "
+        + field_instruction
+        + "Дополнительные подтверждённые характеристики допустимы. "
         + table_instruction
         + "Для гарантии просмотри отдельный раздел гарантийных обязательств. "
         "Если у гарантии, режима или значения есть ограничение, добавь его в value и quote.\n"
@@ -348,6 +357,26 @@ def _include_warranty_conditions(context: CardContext, proposal: Proposal) -> tu
     return proposal, "Гарантия — укажите срок и все прямо указанные условия в одной подтверждённой цитате"
 
 
+def _material_value(field: str, claim: CitedValue) -> CitedValue:
+    if not field_key(field).startswith("материал"):
+        return claim
+    labeled = re.fullmatch(
+        rf"{re.escape(field)}(?:\s*:\s*|\s+)([а-яё]+(?: [а-яё]+){{1,3}})", claim.quote, re.IGNORECASE,
+    )
+    if labeled is None:
+        return claim
+    source = labeled[1]
+    actual = _normalize(claim.value).replace(" ", "")
+    expected = _normalize(source).replace(" ", "")
+    gap = len(expected) - len(actual)
+    if actual != expected and not (
+        gap in (1, 2) and any(expected[:i] + expected[i + gap:] == actual for i in range(1, len(actual)))
+    ):
+        return claim
+    # Значение берём дословно из подписанной цитаты. Ниже проверяется сама цитата и её источник.
+    return claim.model_copy(update={"value": source})
+
+
 async def verify_document_card(
     context: CardContext, proposal: Proposal, document_ids: list[str],
 ) -> Verification:
@@ -357,6 +386,10 @@ async def verify_document_card(
         return Verification(security_issue="unsafe_output")
     if claims != redact_payload(claims, known_from=sources):
         return Verification(issues=[CONTACT_ISSUE])
+    proposal = proposal.model_copy(update={
+        "characteristics": {field: _material_value(field, claim) for field, claim in proposal.characteristics.items()},
+    })
+    claims = proposal.model_dump()
     references, issues = await asyncio.to_thread(validate_references, context, proposal, document_ids)
     if issues:
         if context.protected and unsafe_output(issues):

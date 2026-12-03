@@ -1,3 +1,5 @@
+API_PORT ?= 8000
+
 .PHONY: help infra migrate api worker temporal temporal-show temporal-worker lint eval
 
 help:
@@ -29,7 +31,7 @@ temporal-show:
 	docker compose exec temporal-admin-tools temporal workflow show --workflow-id $(ID)
 
 api:
-	uvicorn app.main:app --reload --port 8000
+	uvicorn app.main:app --reload --port $(API_PORT)
 
 worker: temporal-worker
 

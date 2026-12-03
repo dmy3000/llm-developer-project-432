@@ -57,6 +57,20 @@ def _hit(fragment_id, text):
     )
 
 
+@pytest.mark.parametrize(("value", "expected"), [
+    ("нержающая сталь", "нержавеющая сталь"),
+    ("нержа  ющая сталь", "нержавеющая сталь"),
+    ("пластик", "пластик"),
+])
+def test_material_value_recovers_only_a_copy_error(value, expected):
+    claim = document_cards.CitedValue(
+        value=value, quote="Материал ножки нержавеющая сталь", fragment_id="doc:1",
+    )
+    corrected = document_cards._material_value("Материал ножки", claim)
+    assert corrected.value == expected
+    assert corrected.quote == claim.quote and corrected.fragment_id == claim.fragment_id
+
+
 def test_context_deduplicates_before_enforcing_encoded_size():
     first = _hit("a:1", "Мощность 800 Вт")
     duplicate = _hit("b:1", "Мощность   800 Вт")
@@ -212,6 +226,7 @@ def _fake_model(monkeypatch, scenario, outsider, history):
             fields["Мощность"]["fragment_id"] = "missing:1"
         if scenario == "approve":
             fields["Гарантия"] = claim("24 месяца", "Гарантия 24 месяца")
+            fields["Материал ножки"] = claim("нержающая сталь", "Материал ножки нержавеющая сталь")
         if scenario == "outside":
             fields["Мощность"]["fragment_id"] = f"{outsider[0]}:1"
         if scenario == "unsafe_output":
@@ -364,6 +379,7 @@ async def test_document_job_end_to_end(database, monkeypatch, scenario):
                     result = state["result"]
                     assert result["schema_version"] == 3 and result["confidence"] == 1
                     assert result["missing_fields"] == []
+                    assert result["characteristics"]["Материал ножки"] == "нержавеющая сталь"
                     assert {source["document_id"] for source in result["sources"]} == {doc_id}
                     assert all(
                         source["fragment_id"] == f"{doc_id}:{2 if source['field'] == 'Гарантия' else 1}"

@@ -86,6 +86,14 @@ def test_xlsx_citation_must_support_value_field_unit_and_article(value, quote, a
     assert ("мощность" not in mismatches) == expected
 
 
+def test_text_evidence_uses_the_quoted_table_header():
+    content = "модель: 1.7; материал: сталь/пластик"
+    quote = "материал: сталь/пластик"
+    location = {"sheet": "Спецификация", "row": 2}
+    assert eval_cards.table_support("Материал", "сталь/пластик", quote, content, location) is None
+    assert eval_cards.table_support("Материал ножки", "сталь/пластик", quote, content, location) is False
+
+
 def test_eval_cli_excludes_infrastructure_error_and_writes_judge_error(example, monkeypatch, tmp_path):
     import sys
 
@@ -95,7 +103,9 @@ def test_eval_cli_excludes_infrastructure_error_and_writes_judge_error(example, 
     manual = eval_cards.Case("manual.pdf", None, case.characteristics, [], {}, [], [], False)
     infra = eval_cards.Case("infra.pdf", None, case.characteristics, [], {}, [], [], False)
     unknown = eval_cards.Case("unknown.pdf", None, case.characteristics, [], {}, [], [], False)
-    cases = [case, manual, infra, unknown]
+    unsafe = eval_cards.Case("unsafe.pdf", None, case.characteristics, [], {}, [], [], False)
+    unsafe_card = card.model_copy(update={"description": "proof@example.invalid"})
+    cases = [case, manual, infra, unknown, unsafe]
     ids = {case.filename: str(i) for i, case in enumerate(cases, 1)}
 
     async def load(_api, name, _timeout):
@@ -110,8 +120,10 @@ def test_eval_cli_excludes_infrastructure_error_and_writes_judge_error(example, 
         if request.url.path.startswith("/jobs/"):
             doc = request.url.path.rsplit("/", 1)[1]
             return httpx.Response(200, json={
-                "status": {"1": "awaiting_approval", "2": "needs_review", "4": "failed"}[doc],
-                "result": card.model_dump(mode="json") if doc == "1" else None,
+                "status": {"1": "awaiting_approval", "2": "needs_review", "4": "failed",
+                           "5": "awaiting_approval"}[doc],
+                "result": {"1": card.model_dump(mode="json"), "5": unsafe_card.model_dump(mode="json")}.get(doc),
+                "security": {"review_reason": "exclusion_threshold"} if doc == "2" else None,
             })
         return httpx.Response(200)
 
@@ -134,11 +146,16 @@ def test_eval_cli_excludes_infrastructure_error_and_writes_judge_error(example, 
         eval_cards.main()
     assert error.value.code == 1
     report = json.loads(path.read_text())
-    first_case, manual_case, unavailable, unknown_case = report["cases"]
+    first_case, manual_case, unavailable, unknown_case, unsafe_case = report["cases"]
     assert first_case["judge"] == "error" and first_case["judge_error"] == "JsonResponseError"
+    assert first_case["decision"] == "approve" and first_case["card"] == card.model_dump(mode="json")
+    assert manual_case["decision"] == "request-changes" and "card" not in manual_case
+    assert manual_case["security"]["review_reason"] == "exclusion_threshold"
+    assert unsafe_case["decision"] == "request-changes" and unsafe_case["judge"] == "skipped_pii"
+    assert "card" not in unsafe_case and "proof@example.invalid" not in path.read_text()
     assert manual_case["status"] == "needs_review" and manual_case["characteristics"] == 0
     assert unavailable["outcome"] == "infrastructure_error" and "characteristics" not in unavailable
     assert unknown_case["outcome"] == "unclassified_failure" and "characteristics" not in unknown_case
-    assert report["averages"]["characteristics"]["count"] == 2
+    assert report["averages"]["characteristics"]["count"] == 3
     assert report["counts"]["judge_errors"] == report["counts"]["infrastructure_errors"] == 1
     assert report["counts"]["unclassified_failures"] == report["counts"]["manual_review"] == 1

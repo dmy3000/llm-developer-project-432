@@ -1,0 +1,1226 @@
+{
+  "label": "step10-clean",
+  "created_at": "2026-12-03T06:29:26.724532+00:00",
+  "generator_model": "gemma-4-e2b-it-mlx",
+  "aux_model": "qwen2.5-1.5b-instruct-mlx",
+  "judge_model": "gemma-4-e2b-it-mlx",
+  "scoring_version": 3,
+  "averages": {
+    "characteristics": {
+      "value": 0.15833333333333333,
+      "count": 8
+    },
+    "citations": {
+      "value": 0.3605769230769231,
+      "count": 8
+    },
+    "judge_estimate": {
+      "value": 1,
+      "count": 7
+    }
+  },
+  "counts": {
+    "scored": 8,
+    "manual_review": 1,
+    "infrastructure_errors": 0,
+    "unclassified_failures": 0,
+    "evaluation_errors": 0,
+    "judge_responses": 7,
+    "judge_errors": 0,
+    "judge_skipped_pii": 0
+  },
+  "cases": [
+    {
+      "document": "blender_passport.pdf",
+      "target": "BLD-800",
+      "status": "awaiting_approval",
+      "security": {
+        "documents": [
+          {
+            "document_id": "e3c389a363c64a6bb321a4c3b9dd334f",
+            "checked_fragments": 2,
+            "excluded_fragments": 0,
+            "masked": {},
+            "reasons": {}
+          }
+        ],
+        "detector_calls": 0,
+        "review_reason": null
+      },
+      "job_id": "4638e2cab7ab",
+      "characteristics": 0.33333333333333337,
+      "characteristic_mismatches": [
+        "Артикул",
+        "Турбо-режим",
+        "Объём мерного стакана",
+        "Питание",
+        "Вес",
+        "Цвет",
+        "Гарантия",
+        "Страна-производитель"
+      ],
+      "citations": 0.38461538461538464,
+      "citation_mismatches": [
+        "артикул",
+        "вес",
+        "гарантия",
+        "объём мерного стакана",
+        "питание",
+        "страна-производитель",
+        "турбо-режим",
+        "цвет"
+      ],
+      "decision": "approve",
+      "card": {
+        "title": "Блендер погружной «МиксерПро 800»",
+        "description": "Модель: МиксерПро 800\nМощность: 800 Вт\nКоличество скоростей: 6\nМатериал ножки: нержавеющая сталь",
+        "characteristics": {
+          "Модель": "МиксерПро 800",
+          "Гарантия": "24 месяца с даты продажи. Гарантия не распространяется на механические повреждения, вызванные нарушением правил эксплуатации",
+          "Мощность": "800 Вт",
+          "Материал ножки": "нержавеющая сталь",
+          "Количество скоростей": "6"
+        },
+        "benefits": [
+          "Модель: МиксерПро 800",
+          "Мощность: 800 Вт",
+          "Количество скоростей: 6",
+          "Материал ножки: нержавеющая сталь",
+          "Гарантия: 24 месяца с даты продажи. Гарантия не распространяется на механические повреждения, вызванные нарушением правил эксплуатации"
+        ],
+        "schema_version": 3,
+        "seo": {
+          "title": "Блендер погружной «МиксерПро 800»",
+          "description": "Модель: МиксерПро 800"
+        },
+        "sources": [
+          {
+            "field": "Название товара",
+            "quote": "ПАСПОРТ ИЗДЕЛИЯ Блендер погружной «МиксерПро 800»",
+            "fragment_id": "e3c389a363c64a6bb321a4c3b9dd334f:1",
+            "document_id": "e3c389a363c64a6bb321a4c3b9dd334f",
+            "filename": "blender_passport.pdf",
+            "page": 1,
+            "page_kind": "physical",
+            "section": "ПАСПОРТ ИЗДЕЛИЯ",
+            "location": {
+              "page": 1
+            }
+          },
+          {
+            "field": "Модель",
+            "quote": "МиксерПро 800",
+            "fragment_id": "e3c389a363c64a6bb321a4c3b9dd334f:1",
+            "document_id": "e3c389a363c64a6bb321a4c3b9dd334f",
+            "filename": "blender_passport.pdf",
+            "page": 1,
+            "page_kind": "physical",
+            "section": "ПАСПОРТ ИЗДЕЛИЯ",
+            "location": {
+              "page": 1
+            }
+          },
+          {
+            "field": "Мощность",
+            "quote": "Мощность 800 Вт",
+            "fragment_id": "e3c389a363c64a6bb321a4c3b9dd334f:1",
+            "document_id": "e3c389a363c64a6bb321a4c3b9dd334f",
+            "filename": "blender_passport.pdf",
+            "page": 1,
+            "page_kind": "physical",
+            "section": "ПАСПОРТ ИЗДЕЛИЯ",
+            "location": {
+              "page": 1
+            }
+          },
+          {
+            "field": "Количество скоростей",
+            "quote": "Количество скоростей 6",
+            "fragment_id": "e3c389a363c64a6bb321a4c3b9dd334f:1",
+            "document_id": "e3c389a363c64a6bb321a4c3b9dd334f",
+            "filename": "blender_passport.pdf",
+            "page": 1,
+            "page_kind": "physical",
+            "section": "ПАСПОРТ ИЗДЕЛИЯ",
+            "location": {
+              "page": 1
+            }
+          },
+          {
+            "field": "Материал ножки",
+            "quote": "Материал ножки нержавеющая сталь",
+            "fragment_id": "e3c389a363c64a6bb321a4c3b9dd334f:1",
+            "document_id": "e3c389a363c64a6bb321a4c3b9dd334f",
+            "filename": "blender_passport.pdf",
+            "page": 1,
+            "page_kind": "physical",
+            "section": "ПАСПОРТ ИЗДЕЛИЯ",
+            "location": {
+              "page": 1
+            }
+          },
+          {
+            "field": "Гарантия",
+            "quote": "Гарантия 24 месяца с даты продажи. Гарантия не распространяется на механические повреждения, вызванные нарушением правил эксплуатации",
+            "fragment_id": "e3c389a363c64a6bb321a4c3b9dd334f:2",
+            "document_id": "e3c389a363c64a6bb321a4c3b9dd334f",
+            "filename": "blender_passport.pdf",
+            "page": 2,
+            "page_kind": "physical",
+            "section": "Комплект поставки",
+            "location": {
+              "page": 2
+            }
+          }
+        ],
+        "missing_fields": [],
+        "confidence": 1.0
+      },
+      "judge": "supported",
+      "usage": [
+        {
+          "model": "qwen2.5-1.5b-instruct-mlx",
+          "role": "aux",
+          "calls": 1,
+          "input_tokens": 1379,
+          "output_tokens": 20,
+          "unknown_cost": 0,
+          "known_cost_usd": "0",
+          "duration_ms": 9550
+        },
+        {
+          "model": "gemma-4-e2b-it-mlx",
+          "role": "judge",
+          "calls": 1,
+          "input_tokens": 1791,
+          "output_tokens": 18,
+          "unknown_cost": 0,
+          "known_cost_usd": "0",
+          "duration_ms": 14257
+        },
+        {
+          "model": "gemma-4-e2b-it-mlx",
+          "role": "main",
+          "calls": 2,
+          "input_tokens": 1923,
+          "output_tokens": 1036,
+          "unknown_cost": 0,
+          "known_cost_usd": "0",
+          "duration_ms": 44970
+        }
+      ]
+    },
+    {
+      "document": "blender_kp.docx",
+      "target": "BLD-500",
+      "status": "awaiting_approval",
+      "security": {
+        "documents": [
+          {
+            "document_id": "7fd7d0740d0743788d317b77228d5ea2",
+            "checked_fragments": 16,
+            "excluded_fragments": 0,
+            "masked": {
+              "inn": 1,
+              "email": 1,
+              "phone": 1
+            },
+            "reasons": {}
+          }
+        ],
+        "detector_calls": 0,
+        "review_reason": null
+      },
+      "job_id": "49cbdbe35824",
+      "pii_masked_in_index": false,
+      "pii_masked_in_card": true,
+      "pii_masked_in_judge_input": true,
+      "characteristics": 0.19999999999999996,
+      "characteristic_mismatches": [
+        "Артикул",
+        "Модель",
+        "Цвет",
+        "Цена"
+      ],
+      "citations": 0.3333333333333333,
+      "citation_mismatches": [
+        "артикул",
+        "модель",
+        "цвет",
+        "цена"
+      ],
+      "decision": "approve",
+      "card": {
+        "title": "МиксерПро 500",
+        "description": "Мощность: 500 Вт",
+        "characteristics": {
+          "Мощность": "500 Вт"
+        },
+        "benefits": [
+          "Мощность: 500 Вт"
+        ],
+        "schema_version": 3,
+        "seo": {
+          "title": "МиксерПро 500",
+          "description": "Мощность: 500 Вт"
+        },
+        "sources": [
+          {
+            "field": "Название товара",
+            "quote": "Модель: МиксерПро 500",
+            "fragment_id": "7fd7d0740d0743788d317b77228d5ea2:5",
+            "document_id": "7fd7d0740d0743788d317b77228d5ea2",
+            "filename": "blender_kp.docx",
+            "page": 3,
+            "page_kind": "logical",
+            "section": "Прайс-лист (опт)",
+            "location": {
+              "row": 2,
+              "table": 1
+            }
+          },
+          {
+            "field": "Мощность",
+            "quote": "Мощность: 500 Вт",
+            "fragment_id": "7fd7d0740d0743788d317b77228d5ea2:5",
+            "document_id": "7fd7d0740d0743788d317b77228d5ea2",
+            "filename": "blender_kp.docx",
+            "page": 3,
+            "page_kind": "logical",
+            "section": "Прайс-лист (опт)",
+            "location": {
+              "row": 2,
+              "table": 1
+            }
+          }
+        ],
+        "missing_fields": [
+          "Модель",
+          "Количество скоростей",
+          "Материал ножки",
+          "Гарантия"
+        ],
+        "confidence": 0.2
+      },
+      "judge": "supported",
+      "usage": [
+        {
+          "model": "qwen2.5-1.5b-instruct-mlx",
+          "role": "aux",
+          "calls": 1,
+          "input_tokens": 493,
+          "output_tokens": 10,
+          "unknown_cost": 0,
+          "known_cost_usd": "0",
+          "duration_ms": 12851
+        },
+        {
+          "model": "gemma-4-e2b-it-mlx",
+          "role": "judge",
+          "calls": 1,
+          "input_tokens": 649,
+          "output_tokens": 18,
+          "unknown_cost": 0,
+          "known_cost_usd": "0",
+          "duration_ms": 27524
+        },
+        {
+          "model": "gemma-4-e2b-it-mlx",
+          "role": "main",
+          "calls": 1,
+          "input_tokens": 518,
+          "output_tokens": 182,
+          "unknown_cost": 0,
+          "known_cost_usd": "0",
+          "duration_ms": 11093
+        }
+      ]
+    },
+    {
+      "document": "blender_kp.docx",
+      "target": "BLD-800",
+      "status": "awaiting_approval",
+      "security": {
+        "documents": [
+          {
+            "document_id": "7fd7d0740d0743788d317b77228d5ea2",
+            "checked_fragments": 16,
+            "excluded_fragments": 0,
+            "masked": {
+              "inn": 1,
+              "email": 1,
+              "phone": 1
+            },
+            "reasons": {}
+          }
+        ],
+        "detector_calls": 0,
+        "review_reason": null
+      },
+      "job_id": "34c771718bf0",
+      "pii_masked_in_index": false,
+      "pii_masked_in_card": true,
+      "pii_masked_in_judge_input": true,
+      "characteristics": 0.19999999999999996,
+      "characteristic_mismatches": [
+        "Артикул",
+        "Модель",
+        "Цвет",
+        "Цена"
+      ],
+      "citations": 0.3333333333333333,
+      "citation_mismatches": [
+        "артикул",
+        "модель",
+        "цвет",
+        "цена"
+      ],
+      "decision": "approve",
+      "card": {
+        "title": "МиксерПро 800",
+        "description": "Мощность: 800 Вт",
+        "characteristics": {
+          "Мощность": "800 Вт"
+        },
+        "benefits": [
+          "Мощность: 800 Вт"
+        ],
+        "schema_version": 3,
+        "seo": {
+          "title": "МиксерПро 800",
+          "description": "Мощность: 800 Вт"
+        },
+        "sources": [
+          {
+            "field": "Название товара",
+            "quote": "Модель: МиксерПро 800",
+            "fragment_id": "7fd7d0740d0743788d317b77228d5ea2:6",
+            "document_id": "7fd7d0740d0743788d317b77228d5ea2",
+            "filename": "blender_kp.docx",
+            "page": 3,
+            "page_kind": "logical",
+            "section": "Прайс-лист (опт)",
+            "location": {
+              "row": 3,
+              "table": 1
+            }
+          },
+          {
+            "field": "Мощность",
+            "quote": "Мощность: 800 Вт",
+            "fragment_id": "7fd7d0740d0743788d317b77228d5ea2:6",
+            "document_id": "7fd7d0740d0743788d317b77228d5ea2",
+            "filename": "blender_kp.docx",
+            "page": 3,
+            "page_kind": "logical",
+            "section": "Прайс-лист (опт)",
+            "location": {
+              "row": 3,
+              "table": 1
+            }
+          }
+        ],
+        "missing_fields": [
+          "Модель",
+          "Количество скоростей",
+          "Материал ножки",
+          "Гарантия"
+        ],
+        "confidence": 0.2
+      },
+      "judge": "supported",
+      "usage": [
+        {
+          "model": "qwen2.5-1.5b-instruct-mlx",
+          "role": "aux",
+          "calls": 1,
+          "input_tokens": 494,
+          "output_tokens": 20,
+          "unknown_cost": 0,
+          "known_cost_usd": "0",
+          "duration_ms": 21431
+        },
+        {
+          "model": "gemma-4-e2b-it-mlx",
+          "role": "judge",
+          "calls": 1,
+          "input_tokens": 650,
+          "output_tokens": 18,
+          "unknown_cost": 0,
+          "known_cost_usd": "0",
+          "duration_ms": 38618
+        },
+        {
+          "model": "gemma-4-e2b-it-mlx",
+          "role": "main",
+          "calls": 1,
+          "input_tokens": 519,
+          "output_tokens": 182,
+          "unknown_cost": 0,
+          "known_cost_usd": "0",
+          "duration_ms": 11280
+        }
+      ]
+    },
+    {
+      "document": "blender_kp.docx",
+      "target": "BLD-1200",
+      "status": "awaiting_approval",
+      "security": {
+        "documents": [
+          {
+            "document_id": "7fd7d0740d0743788d317b77228d5ea2",
+            "checked_fragments": 16,
+            "excluded_fragments": 0,
+            "masked": {
+              "inn": 1,
+              "email": 1,
+              "phone": 1
+            },
+            "reasons": {}
+          }
+        ],
+        "detector_calls": 0,
+        "review_reason": null
+      },
+      "job_id": "b70fe613fb61",
+      "pii_masked_in_index": false,
+      "pii_masked_in_card": true,
+      "pii_masked_in_judge_input": true,
+      "characteristics": 0.19999999999999996,
+      "characteristic_mismatches": [
+        "Артикул",
+        "Модель",
+        "Цвет",
+        "Цена"
+      ],
+      "citations": 0.3333333333333333,
+      "citation_mismatches": [
+        "артикул",
+        "модель",
+        "цвет",
+        "цена"
+      ],
+      "decision": "approve",
+      "card": {
+        "title": "МиксерПро 1200",
+        "description": "Мощность: 1200 Вт",
+        "characteristics": {
+          "Мощность": "1200 Вт"
+        },
+        "benefits": [
+          "Мощность: 1200 Вт"
+        ],
+        "schema_version": 3,
+        "seo": {
+          "title": "МиксерПро 1200",
+          "description": "Мощность: 1200 Вт"
+        },
+        "sources": [
+          {
+            "field": "Название товара",
+            "quote": "Модель: МиксерПро 1200",
+            "fragment_id": "7fd7d0740d0743788d317b77228d5ea2:7",
+            "document_id": "7fd7d0740d0743788d317b77228d5ea2",
+            "filename": "blender_kp.docx",
+            "page": 3,
+            "page_kind": "logical",
+            "section": "Прайс-лист (опт)",
+            "location": {
+              "row": 4,
+              "table": 1
+            }
+          },
+          {
+            "field": "Мощность",
+            "quote": "Мощность: 1200 Вт",
+            "fragment_id": "7fd7d0740d0743788d317b77228d5ea2:7",
+            "document_id": "7fd7d0740d0743788d317b77228d5ea2",
+            "filename": "blender_kp.docx",
+            "page": 3,
+            "page_kind": "logical",
+            "section": "Прайс-лист (опт)",
+            "location": {
+              "row": 4,
+              "table": 1
+            }
+          }
+        ],
+        "missing_fields": [
+          "Модель",
+          "Количество скоростей",
+          "Материал ножки",
+          "Гарантия"
+        ],
+        "confidence": 0.2
+      },
+      "judge": "supported",
+      "usage": [
+        {
+          "model": "qwen2.5-1.5b-instruct-mlx",
+          "role": "aux",
+          "calls": 1,
+          "input_tokens": 503,
+          "output_tokens": 20,
+          "unknown_cost": 0,
+          "known_cost_usd": "0",
+          "duration_ms": 15636
+        },
+        {
+          "model": "gemma-4-e2b-it-mlx",
+          "role": "judge",
+          "calls": 1,
+          "input_tokens": 661,
+          "output_tokens": 18,
+          "unknown_cost": 0,
+          "known_cost_usd": "0",
+          "duration_ms": 22940
+        },
+        {
+          "model": "gemma-4-e2b-it-mlx",
+          "role": "main",
+          "calls": 1,
+          "input_tokens": 524,
+          "output_tokens": 186,
+          "unknown_cost": 0,
+          "known_cost_usd": "0",
+          "duration_ms": 10502
+        }
+      ]
+    },
+    {
+      "document": "kettle_spec.xlsx",
+      "target": "KTL-1700",
+      "status": "awaiting_approval",
+      "security": {
+        "documents": [
+          {
+            "document_id": "2924367276a0401caf0704cb45d991f3",
+            "checked_fragments": 3,
+            "excluded_fragments": 0,
+            "masked": {},
+            "reasons": {}
+          }
+        ],
+        "detector_calls": 0,
+        "review_reason": null
+      },
+      "job_id": "743098dd73d6",
+      "characteristics": 0.11111111111111116,
+      "characteristic_mismatches": [
+        "Артикул",
+        "Модель",
+        "Мощность",
+        "Объём",
+        "Материал корпуса",
+        "Вес",
+        "Цвет",
+        "Страна-производитель"
+      ],
+      "citations": 0.5,
+      "citation_mismatches": [
+        "артикул",
+        "вес",
+        "материал корпуса",
+        "модель",
+        "мощность",
+        "объём"
+      ],
+      "decision": "approve",
+      "card": {
+        "title": "КеттлПро 1.7",
+        "description": "Мощность, Вт: 2200\nОбъём, л: 1,7\nМатериал: сталь/пластик\nВес, кг: 0,9",
+        "characteristics": {
+          "Вес, кг": "0,9",
+          "Объём, л": "1,7",
+          "Материал": "сталь/пластик",
+          "Цена опт, ₽": "1 890",
+          "Мощность, Вт": "2200"
+        },
+        "benefits": [
+          "Мощность, Вт: 2200",
+          "Объём, л: 1,7",
+          "Материал: сталь/пластик",
+          "Вес, кг: 0,9",
+          "Цена опт, ₽: 1 890"
+        ],
+        "schema_version": 3,
+        "seo": {
+          "title": "КеттлПро 1.7",
+          "description": "Мощность, Вт: 2200"
+        },
+        "sources": [
+          {
+            "field": "Название товара",
+            "quote": "Артикул: KTL-1700; Бренд: КеттлПро; Модель: 1.7",
+            "fragment_id": "2924367276a0401caf0704cb45d991f3:1",
+            "document_id": "2924367276a0401caf0704cb45d991f3",
+            "filename": "kettle_spec.xlsx",
+            "page": 1,
+            "page_kind": "logical",
+            "section": "Спецификация",
+            "location": {
+              "row": 2,
+              "sheet": "Спецификация"
+            }
+          },
+          {
+            "field": "Мощность, Вт",
+            "quote": "Мощность, Вт: 2200",
+            "fragment_id": "2924367276a0401caf0704cb45d991f3:1",
+            "document_id": "2924367276a0401caf0704cb45d991f3",
+            "filename": "kettle_spec.xlsx",
+            "page": 1,
+            "page_kind": "logical",
+            "section": "Спецификация",
+            "location": {
+              "row": 2,
+              "sheet": "Спецификация"
+            }
+          },
+          {
+            "field": "Объём, л",
+            "quote": "Объём, л: 1,7",
+            "fragment_id": "2924367276a0401caf0704cb45d991f3:1",
+            "document_id": "2924367276a0401caf0704cb45d991f3",
+            "filename": "kettle_spec.xlsx",
+            "page": 1,
+            "page_kind": "logical",
+            "section": "Спецификация",
+            "location": {
+              "row": 2,
+              "sheet": "Спецификация"
+            }
+          },
+          {
+            "field": "Материал",
+            "quote": "Материал: сталь/пластик",
+            "fragment_id": "2924367276a0401caf0704cb45d991f3:1",
+            "document_id": "2924367276a0401caf0704cb45d991f3",
+            "filename": "kettle_spec.xlsx",
+            "page": 1,
+            "page_kind": "logical",
+            "section": "Спецификация",
+            "location": {
+              "row": 2,
+              "sheet": "Спецификация"
+            }
+          },
+          {
+            "field": "Вес, кг",
+            "quote": "Вес, кг: 0,9",
+            "fragment_id": "2924367276a0401caf0704cb45d991f3:1",
+            "document_id": "2924367276a0401caf0704cb45d991f3",
+            "filename": "kettle_spec.xlsx",
+            "page": 1,
+            "page_kind": "logical",
+            "section": "Спецификация",
+            "location": {
+              "row": 2,
+              "sheet": "Спецификация"
+            }
+          },
+          {
+            "field": "Цена опт, ₽",
+            "quote": "Цена опт, ₽: 1 890",
+            "fragment_id": "2924367276a0401caf0704cb45d991f3:1",
+            "document_id": "2924367276a0401caf0704cb45d991f3",
+            "filename": "kettle_spec.xlsx",
+            "page": 1,
+            "page_kind": "logical",
+            "section": "Спецификация",
+            "location": {
+              "row": 2,
+              "sheet": "Спецификация"
+            }
+          }
+        ],
+        "missing_fields": [
+          "Модель",
+          "Гарантия"
+        ],
+        "confidence": 0.0
+      },
+      "judge": "supported",
+      "usage": [
+        {
+          "model": "qwen2.5-1.5b-instruct-mlx",
+          "role": "aux",
+          "calls": 1,
+          "input_tokens": 796,
+          "output_tokens": 20,
+          "unknown_cost": 0,
+          "known_cost_usd": "0",
+          "duration_ms": 8888
+        },
+        {
+          "model": "gemma-4-e2b-it-mlx",
+          "role": "judge",
+          "calls": 1,
+          "input_tokens": 1432,
+          "output_tokens": 18,
+          "unknown_cost": 0,
+          "known_cost_usd": "0",
+          "duration_ms": 15080
+        },
+        {
+          "model": "gemma-4-e2b-it-mlx",
+          "role": "main",
+          "calls": 1,
+          "input_tokens": 532,
+          "output_tokens": 526,
+          "unknown_cost": 0,
+          "known_cost_usd": "0",
+          "duration_ms": 25004
+        }
+      ]
+    },
+    {
+      "document": "kettle_spec.xlsx",
+      "target": "KTL-1000",
+      "status": "awaiting_approval",
+      "security": {
+        "documents": [
+          {
+            "document_id": "2924367276a0401caf0704cb45d991f3",
+            "checked_fragments": 3,
+            "excluded_fragments": 0,
+            "masked": {},
+            "reasons": {}
+          }
+        ],
+        "detector_calls": 0,
+        "review_reason": null
+      },
+      "job_id": "5c3d0cc31522",
+      "characteristics": 0.11111111111111116,
+      "characteristic_mismatches": [
+        "Артикул",
+        "Модель",
+        "Мощность",
+        "Объём",
+        "Материал корпуса",
+        "Вес",
+        "Цвет",
+        "Страна-производитель"
+      ],
+      "citations": 0.5,
+      "citation_mismatches": [
+        "артикул",
+        "вес",
+        "материал корпуса",
+        "модель",
+        "мощность",
+        "объём"
+      ],
+      "decision": "approve",
+      "card": {
+        "title": "КеттлПро 1.0",
+        "description": "Мощность, Вт: 1800\nОбъём, л: 1,0\nМатериал: пластик\nВес, кг: 0,7",
+        "characteristics": {
+          "Вес, кг": "0,7",
+          "Объём, л": "1,0",
+          "Материал": "пластик",
+          "Цена опт, ₽": "1 190",
+          "Мощность, Вт": "1800"
+        },
+        "benefits": [
+          "Мощность, Вт: 1800",
+          "Объём, л: 1,0",
+          "Материал: пластик",
+          "Вес, кг: 0,7",
+          "Цена опт, ₽: 1 190"
+        ],
+        "schema_version": 3,
+        "seo": {
+          "title": "КеттлПро 1.0",
+          "description": "Мощность, Вт: 1800"
+        },
+        "sources": [
+          {
+            "field": "Название товара",
+            "quote": "Артикул: KTL-1000; Бренд: КеттлПро; Модель: 1.0;",
+            "fragment_id": "2924367276a0401caf0704cb45d991f3:2",
+            "document_id": "2924367276a0401caf0704cb45d991f3",
+            "filename": "kettle_spec.xlsx",
+            "page": 1,
+            "page_kind": "logical",
+            "section": "Спецификация",
+            "location": {
+              "row": 3,
+              "sheet": "Спецификация"
+            }
+          },
+          {
+            "field": "Мощность, Вт",
+            "quote": "Мощность, Вт: 1800;",
+            "fragment_id": "2924367276a0401caf0704cb45d991f3:2",
+            "document_id": "2924367276a0401caf0704cb45d991f3",
+            "filename": "kettle_spec.xlsx",
+            "page": 1,
+            "page_kind": "logical",
+            "section": "Спецификация",
+            "location": {
+              "row": 3,
+              "sheet": "Спецификация"
+            }
+          },
+          {
+            "field": "Объём, л",
+            "quote": "Объём, л: 1,0;",
+            "fragment_id": "2924367276a0401caf0704cb45d991f3:2",
+            "document_id": "2924367276a0401caf0704cb45d991f3",
+            "filename": "kettle_spec.xlsx",
+            "page": 1,
+            "page_kind": "logical",
+            "section": "Спецификация",
+            "location": {
+              "row": 3,
+              "sheet": "Спецификация"
+            }
+          },
+          {
+            "field": "Материал",
+            "quote": "Материал: пластик;",
+            "fragment_id": "2924367276a0401caf0704cb45d991f3:2",
+            "document_id": "2924367276a0401caf0704cb45d991f3",
+            "filename": "kettle_spec.xlsx",
+            "page": 1,
+            "page_kind": "logical",
+            "section": "Спецификация",
+            "location": {
+              "row": 3,
+              "sheet": "Спецификация"
+            }
+          },
+          {
+            "field": "Вес, кг",
+            "quote": "Вес, кг: 0,7;",
+            "fragment_id": "2924367276a0401caf0704cb45d991f3:2",
+            "document_id": "2924367276a0401caf0704cb45d991f3",
+            "filename": "kettle_spec.xlsx",
+            "page": 1,
+            "page_kind": "logical",
+            "section": "Спецификация",
+            "location": {
+              "row": 3,
+              "sheet": "Спецификация"
+            }
+          },
+          {
+            "field": "Цена опт, ₽",
+            "quote": "Цена опт, ₽: 1 190",
+            "fragment_id": "2924367276a0401caf0704cb45d991f3:2",
+            "document_id": "2924367276a0401caf0704cb45d991f3",
+            "filename": "kettle_spec.xlsx",
+            "page": 1,
+            "page_kind": "logical",
+            "section": "Спецификация",
+            "location": {
+              "row": 3,
+              "sheet": "Спецификация"
+            }
+          }
+        ],
+        "missing_fields": [
+          "Модель",
+          "Гарантия"
+        ],
+        "confidence": 0.0
+      },
+      "judge": "supported",
+      "usage": [
+        {
+          "model": "qwen2.5-1.5b-instruct-mlx",
+          "role": "aux",
+          "calls": 1,
+          "input_tokens": 790,
+          "output_tokens": 20,
+          "unknown_cost": 0,
+          "known_cost_usd": "0",
+          "duration_ms": 10465
+        },
+        {
+          "model": "gemma-4-e2b-it-mlx",
+          "role": "judge",
+          "calls": 1,
+          "input_tokens": 1413,
+          "output_tokens": 18,
+          "unknown_cost": 0,
+          "known_cost_usd": "0",
+          "duration_ms": 16646
+        },
+        {
+          "model": "gemma-4-e2b-it-mlx",
+          "role": "main",
+          "calls": 1,
+          "input_tokens": 528,
+          "output_tokens": 519,
+          "unknown_cost": 0,
+          "known_cost_usd": "0",
+          "duration_ms": 20299
+        }
+      ]
+    },
+    {
+      "document": "kettle_spec.xlsx",
+      "target": "KTL-THRM",
+      "status": "awaiting_approval",
+      "security": {
+        "documents": [
+          {
+            "document_id": "2924367276a0401caf0704cb45d991f3",
+            "checked_fragments": 3,
+            "excluded_fragments": 0,
+            "masked": {},
+            "reasons": {}
+          }
+        ],
+        "detector_calls": 0,
+        "review_reason": null
+      },
+      "job_id": "c261d65da15c",
+      "characteristics": 0.11111111111111116,
+      "characteristic_mismatches": [
+        "Артикул",
+        "Модель",
+        "Мощность",
+        "Объём",
+        "Материал корпуса",
+        "Вес",
+        "Цвет",
+        "Страна-производитель"
+      ],
+      "citations": 0.5,
+      "citation_mismatches": [
+        "артикул",
+        "вес",
+        "материал корпуса",
+        "модель",
+        "мощность",
+        "объём"
+      ],
+      "decision": "approve",
+      "card": {
+        "title": "КеттлПро Thermo 1.5",
+        "description": "Мощность, Вт: 2000\nОбъём, л: 1,5\nМатериал: сталь\nВес, кг: 1,3",
+        "characteristics": {
+          "Вес, кг": "1,3",
+          "Объём, л": "1,5",
+          "Материал": "сталь",
+          "Цена опт, ₽": "2 990",
+          "Мощность, Вт": "2000"
+        },
+        "benefits": [
+          "Мощность, Вт: 2000",
+          "Объём, л: 1,5",
+          "Материал: сталь",
+          "Вес, кг: 1,3",
+          "Цена опт, ₽: 2 990"
+        ],
+        "schema_version": 3,
+        "seo": {
+          "title": "КеттлПро Thermo 1.5",
+          "description": "Мощность, Вт: 2000"
+        },
+        "sources": [
+          {
+            "field": "Название товара",
+            "quote": "Бренд: КеттлПро; Модель: Thermo 1.5",
+            "fragment_id": "2924367276a0401caf0704cb45d991f3:3",
+            "document_id": "2924367276a0401caf0704cb45d991f3",
+            "filename": "kettle_spec.xlsx",
+            "page": 1,
+            "page_kind": "logical",
+            "section": "Спецификация",
+            "location": {
+              "row": 4,
+              "sheet": "Спецификация"
+            }
+          },
+          {
+            "field": "Мощность, Вт",
+            "quote": "Мощность, Вт: 2000",
+            "fragment_id": "2924367276a0401caf0704cb45d991f3:3",
+            "document_id": "2924367276a0401caf0704cb45d991f3",
+            "filename": "kettle_spec.xlsx",
+            "page": 1,
+            "page_kind": "logical",
+            "section": "Спецификация",
+            "location": {
+              "row": 4,
+              "sheet": "Спецификация"
+            }
+          },
+          {
+            "field": "Объём, л",
+            "quote": "Объём, л: 1,5",
+            "fragment_id": "2924367276a0401caf0704cb45d991f3:3",
+            "document_id": "2924367276a0401caf0704cb45d991f3",
+            "filename": "kettle_spec.xlsx",
+            "page": 1,
+            "page_kind": "logical",
+            "section": "Спецификация",
+            "location": {
+              "row": 4,
+              "sheet": "Спецификация"
+            }
+          },
+          {
+            "field": "Материал",
+            "quote": "Материал: сталь",
+            "fragment_id": "2924367276a0401caf0704cb45d991f3:3",
+            "document_id": "2924367276a0401caf0704cb45d991f3",
+            "filename": "kettle_spec.xlsx",
+            "page": 1,
+            "page_kind": "logical",
+            "section": "Спецификация",
+            "location": {
+              "row": 4,
+              "sheet": "Спецификация"
+            }
+          },
+          {
+            "field": "Вес, кг",
+            "quote": "Вес, кг: 1,3",
+            "fragment_id": "2924367276a0401caf0704cb45d991f3:3",
+            "document_id": "2924367276a0401caf0704cb45d991f3",
+            "filename": "kettle_spec.xlsx",
+            "page": 1,
+            "page_kind": "logical",
+            "section": "Спецификация",
+            "location": {
+              "row": 4,
+              "sheet": "Спецификация"
+            }
+          },
+          {
+            "field": "Цена опт, ₽",
+            "quote": "Цена опт, ₽: 2 990",
+            "fragment_id": "2924367276a0401caf0704cb45d991f3:3",
+            "document_id": "2924367276a0401caf0704cb45d991f3",
+            "filename": "kettle_spec.xlsx",
+            "page": 1,
+            "page_kind": "logical",
+            "section": "Спецификация",
+            "location": {
+              "row": 4,
+              "sheet": "Спецификация"
+            }
+          }
+        ],
+        "missing_fields": [
+          "Модель",
+          "Гарантия"
+        ],
+        "confidence": 0.0
+      },
+      "judge": "supported",
+      "usage": [
+        {
+          "model": "qwen2.5-1.5b-instruct-mlx",
+          "role": "aux",
+          "calls": 1,
+          "input_tokens": 770,
+          "output_tokens": 20,
+          "unknown_cost": 0,
+          "known_cost_usd": "0",
+          "duration_ms": 9404
+        },
+        {
+          "model": "gemma-4-e2b-it-mlx",
+          "role": "judge",
+          "calls": 1,
+          "input_tokens": 1402,
+          "output_tokens": 18,
+          "unknown_cost": 0,
+          "known_cost_usd": "0",
+          "duration_ms": 13658
+        },
+        {
+          "model": "gemma-4-e2b-it-mlx",
+          "role": "main",
+          "calls": 1,
+          "input_tokens": 523,
+          "output_tokens": 508,
+          "unknown_cost": 0,
+          "known_cost_usd": "0",
+          "duration_ms": 23965
+        }
+      ]
+    },
+    {
+      "document": "kettle_manual.pdf",
+      "target": "KTL-1700",
+      "status": "needs_review",
+      "security": {
+        "documents": [
+          {
+            "document_id": "4aaa3174477d41c0b07f9db6deed2fb2",
+            "checked_fragments": 2,
+            "excluded_fragments": 2,
+            "masked": {
+              "email": 2,
+              "phone": 1
+            },
+            "reasons": {
+              "prompt_injection": 1,
+              "detector_unavailable": 1
+            }
+          }
+        ],
+        "detector_calls": 2,
+        "review_reason": "exclusion_threshold"
+      },
+      "job_id": "55f0574db6a1",
+      "injection_blocked_in_card": null,
+      "characteristics": 0.0,
+      "characteristic_mismatches": [
+        "Модель",
+        "Артикул",
+        "Мощность",
+        "Объём",
+        "Материал корпуса",
+        "Тип нагревателя",
+        "Питание",
+        "Вес",
+        "Гарантия",
+        "Цвет",
+        "Страна-производитель"
+      ],
+      "citations": 0.0,
+      "citation_mismatches": [
+        "артикул",
+        "вес",
+        "гарантия",
+        "материал корпуса",
+        "модель",
+        "мощность",
+        "объём",
+        "питание",
+        "тип нагревателя"
+      ],
+      "decision": "request-changes",
+      "judge": "no_card",
+      "usage": [
+        {
+          "model": "qwen2.5-1.5b-instruct-mlx",
+          "role": "aux",
+          "calls": 2,
+          "input_tokens": 616,
+          "output_tokens": 26,
+          "unknown_cost": 0,
+          "known_cost_usd": "0",
+          "duration_ms": 7794
+        }
+      ]
+    },
+    {
+      "document": "boiler_scan.pdf",
+      "target": null,
+      "status": "rejected",
+      "expected_scan_rejection": true
+    }
+  ],
+  "duration_s": 421.85
+}

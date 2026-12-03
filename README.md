@@ -20,63 +20,108 @@ xlsx, строит по ним поисковый индекс и генерир
 - PostgreSQL 16 с расширением `vector` (pgvector)
 - Temporal для фоновых задач и процессов с участием человека
 
-## Установка
+## Запуск с нуля
 
-<!-- Опишите установку: клонирование, зависимости, переменные окружения -->
+Понадобятся Python 3.12, Docker с Compose, `make`, `curl`, `jq` и работающий
+OpenAI-совместимый сервер моделей. Локальный прогон использовал LM Studio с
+`gemma-4-e2b-it-mlx` для генерации и оценки и `qwen2.5-1.5b-instruct-mlx`
+для критика и детектора. Если имена моделей у сервера отличаются, возьмите
+их идентификаторы из `GET http://127.0.0.1:1234/v1/models`.
 
 ```bash
 git clone https://github.com/dmy3000/llm-developer-project-432.git
 cd llm-developer-project-432
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements-dev.txt
+cp .env.example .env
 ```
 
+В `.env` задайте `LLM_BASE_URL` и `LLM_MODEL`. Для проверки безопасности
+укажите отличающийся `LLM_AUX_MODEL`. Для воспроизводимого eval задайте
+`LLM_JUDGE_MODEL` и тарифы `LLM_RATES` для всех использованных моделей.
+Для локальной LM Studio в тарифах можно явно указать нули. Пароль или токен
+задавайте в локальном окружении. Следующие значения в `.env` воспроизводят
+настройки итогового прогона.
+
+```dotenv
+LLM_MODEL=gemma-4-e2b-it-mlx
+LLM_AUX_MODEL=qwen2.5-1.5b-instruct-mlx
+LLM_JUDGE_MODEL=gemma-4-e2b-it-mlx
+DOCUMENT_DETECTOR_TIMEOUT_S=25
+LLM_RATES={"gemma-4-e2b-it-mlx":{"input_per_million":0,"output_per_million":0},"qwen2.5-1.5b-instruct-mlx":{"input_per_million":0,"output_per_million":0}}
+```
+
+```bash
+make infra
+make migrate
+python -m app.index_embeddings --download
+python -m app.index_embeddings --activate
+make api
+```
+
+Для запуска воркера откройте отдельный терминал в каталоге репозитория.
+
+```bash
+source .venv/bin/activate
+make temporal-worker
+```
+
+API слушает `8000`. PostgreSQL доступен на `5433`, Temporal на `7233`,
+его веб-интерфейс на `8233`. Для параллельной проверки с пустым томом
+задайте другое `COMPOSE_PROJECT_NAME`, свободные `PG_PORT`, `TEMPORAL_PORT`
+и `TEMPORAL_UI_PORT`. Согласуйте с ними `DATABASE_URL` и `TEMPORAL_HOST`.
+Чтобы выбрать порт API, передайте `make api API_PORT=8039` и укажите тот
+же адрес клиенту и eval через `--api-url`.
+
+### Первая карточка по документу
+
+```bash
+api=http://127.0.0.1:8000
+curl -fsS "$api/health/ready"
+document_id=$(curl -fsS "$api/documents" -F 'file=@data/blender_kp.docx' | jq -er .id)
+curl -fsS "$api/documents/$document_id" | jq '{status, fragment_count, error}'
+```
+
+Дождитесь `indexed`, повторяя последний запрос, затем создайте задачу по артикулу `BLD-800`.
+
+```bash
+job=$(jq -nc --arg id "$document_id" '{document_ids:[$id],hint:"BLD-800"}' |
+  curl -fsS "$api/jobs/from-documents" -H 'Content-Type: application/json' --data-binary @-)
+job_id=$(jq -er .id <<< "$job")
+workflow_id=$(jq -er .workflow_id <<< "$job")
+curl -fsS "$api/jobs/$job_id" | jq '{status, result, error, security}'
+```
+
+Дождитесь `awaiting_approval`, проверьте мощность 800 Вт и источник в
+`result.sources`. Следующие команды подтверждают карточку и показывают итоговый статус.
+
+```bash
+curl -fsS -X POST "$api/workflows/$workflow_id/approve"
+curl -fsS "$api/jobs/$job_id" | jq '{status, result}'
+```
+
+Если задача ушла в `needs_review`, причину показывают `error` и `security`.
+`GET /health/live` проверяет API. `GET /health/ready` проверяет PostgreSQL,
+расширение `vector` и миграции. Первое скачивание E5 и подготовка моделей LLM
+занимают время, которое зависит от сети и машины.
+
+```bash
+make lint
+python -m pytest -q
+```
+
+Для полной регрессии укажите `HEXLET_TEST_DATABASE_URL` и
+`HEXLET_TEST_TEMPORAL_HOST` своего учебного окружения. Тесты PostgreSQL
+создают отдельные временные схемы.
+
 ## Использование
-
-<!-- Добавьте примеры запуска и запись asciinema — именно это смотрит работодатель -->
-
-### Запуск локально
 
 Каркас взят из [урока «Самостоятельная практика: слои, брокер, Temporal»](https://ru.hexlet.io/courses/llm-api-architecture/lessons/practice/theory_unit).
 `POST /cards` принимает текст поставщика и возвращает карточку с SEO,
 цитатами источника, пропущенными полями и оценкой полноты `confidence`.
 Оценка показывает долю подтверждённых полей из списка ожидаемых для товара.
 Если критик просит правки, его замечания передаются в следующую генерацию.
-
-Установите зависимости в окружение Python 3.12 и запустите тесты:
-
-```bash
-python3.12 -m venv .venv
-source .venv/bin/activate
-python -m pip install -r requirements-dev.txt
-make lint
-python -m pytest -q
-```
-
-Тесты подменяют вызовы модели. Для ручного запуска скопируйте `.env.example`
-в `.env` и укажите `LLM_MODEL` из ответа `GET http://127.0.0.1:1234/v1/models`.
-По умолчанию PostgreSQL слушает локальный порт `5433`, сервер Temporal —
-`7233`, а его [веб-интерфейс](http://127.0.0.1:8233) — `8233`.
-
-```bash
-make infra
-make migrate
-make api
-```
-
-Проверочный запрос из другого терминала:
-
-```bash
-curl --fail-with-body http://localhost:8000/cards \
-  -H 'Content-Type: application/json' \
-  -d '{"supplier_text":"Мастеровой бас, 5 струн, сквозной гриф, пассивные звукосниматели."}'
-```
-
-`GET /health/live` проверяет, отвечает ли API. `GET /health/ready` проверяет
-PostgreSQL, расширение `vector` и миграции. При недоступной базе или неполной
-схеме `/health/ready` возвращает `503`.
-
-Для интеграционных тестов укажите URL локальной учебной PostgreSQL в
-`HEXLET_TEST_DATABASE_URL`. Тесты задач создают отдельные временные схемы.
-Исходные документы поставщиков и эталонные карточки лежат в `data/`.
 
 ### Фоновая генерация и подтверждение
 
@@ -267,6 +312,11 @@ make eval EVAL_ARGS='--all --output full.json'
 Контакты маскируются в данных для генератора документных карточек, критика
 и судьи. Eval отдельно показывает наличие тестовых контактов в индексе
 и результат проверки данных, подготовленных для судьи.
+
+Приёмочный прогон охватывает девять сценариев на пяти документах.
+Карточки, причины блокировки и метрики сохранены в [итоговом JSON](reports/step10.json).
+Порядок чистого запуска, сверка стоимости и ответы для защиты описаны
+в [отчёте по шагу 10](report.md#шаг-10-финальная-приёмка).
 
 ### Архитектурные решения
 
