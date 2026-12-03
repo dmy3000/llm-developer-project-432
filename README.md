@@ -33,7 +33,7 @@ git clone https://github.com/dmy3000/llm-developer-project-432.git
 cd llm-developer-project-432
 python3.12 -m venv .venv
 source .venv/bin/activate
-python -m pip install -r requirements-dev.txt
+python -m pip install --require-hashes -r requirements-dev.lock.txt
 cp .env.example .env
 ```
 
@@ -110,6 +110,19 @@ curl -fsS "$api/jobs/$job_id" | jq '{status, result}'
 make lint
 python -m pytest -q
 ```
+
+Диапазоны прямых зависимостей описаны в `requirements.txt` и
+`requirements-dev.txt`. Файл `requirements-dev.lock.txt` фиксирует версии
+пакетов и хеши дистрибутивов для Python 3.12. Используйте `uv`, чтобы
+пересобрать lock-файл после изменения списка прямых зависимостей.
+
+```bash
+uv pip compile --universal --python-version 3.12 --generate-hashes \
+  --no-header --no-annotate requirements-dev.txt -o requirements-dev.lock.txt
+```
+
+После обновления проверьте установку по lock-файлу в пустом окружении
+и выполните `python -m pip check`.
 
 Для полной регрессии укажите `HEXLET_TEST_DATABASE_URL` и
 `HEXLET_TEST_TEMPORAL_HOST` своего учебного окружения. Тесты PostgreSQL
