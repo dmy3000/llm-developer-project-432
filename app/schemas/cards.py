@@ -12,6 +12,8 @@ from pydantic import (
     model_validator,
 )
 
+from app.schemas.legacy import CardDraft as LegacyCardDraft
+
 MAX_TITLE_LENGTH = 60
 PRODUCT_TITLE_FIELD = "Название товара"
 NonBlank = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
@@ -36,13 +38,34 @@ class SupplierFacts(BaseModel):
     evidence: dict[str, str] = Field(default_factory=dict)
 
 
-class CardDraft(BaseModel):
-    """Формат сохранённых карточек до шага 4."""
+class SourceRef(BaseModel):
+    chunk_id: NonBlank
+    doc_id: str = ""
+    page: int | None = None
+    score: float | None = None
 
-    title: str = Field(description="Заголовок карточки, до 60 символов")
-    description: str = Field(description="Описание на 3-4 предложения")
-    characteristics: dict[str, str] = Field(default_factory=dict)
-    benefits: list[str] = Field(default_factory=list)
+
+class Seo(BaseModel):
+    title: str = ""
+    description: str = ""
+    keywords: list[str] = Field(default_factory=list)
+
+
+class CardDraft(LegacyCardDraft):
+    """Черновик для контрактных операций генерации."""
+
+    title: Title
+    seo: Seo = Field(default_factory=Seo)
+    sources: list[SourceRef] = Field(default_factory=list)
+    missing_fields: list[str] = Field(default_factory=list)
+    confidence: float = Field(default=0.5, ge=0, le=1, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def check_fields(self) -> "CardDraft":
+        self.characteristics = {key: value for key, value in self.characteristics.items() if value.strip()}
+        if {field_key(key) for key in self.characteristics} & {field_key(key) for key in self.missing_fields}:
+            raise ValueError("Подтверждённое поле не может одновременно быть пропуском")
+        return self
 
 
 class SeoBlock(BaseModel):
@@ -59,7 +82,7 @@ class SourceReference(BaseModel):
     quote: NonBlank
 
 
-class StructuredCard(CardDraft):
+class StructuredCard(LegacyCardDraft):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     schema_version: Literal[2]
@@ -133,7 +156,7 @@ def _result_version(value: object) -> str:
 CardResult = Annotated[
     Annotated[DocumentCard, Tag("document")]
     | Annotated[StructuredCard, Tag("structured")]
-    | Annotated[CardDraft, Tag("legacy")],
+    | Annotated[LegacyCardDraft, Tag("legacy")],
     Discriminator(_result_version),
 ]
 _card_result_adapter = TypeAdapter(CardResult)

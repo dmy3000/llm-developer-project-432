@@ -4,18 +4,19 @@ import json
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from decimal import Decimal, localcontext
 from threading import BoundedSemaphore
 from time import monotonic
 from typing import Literal
 
 from httpx import Request, Response
 from openai import DefaultAsyncHttpxClient
-from psycopg import AsyncConnection, Error
+from psycopg import Error
 from structlog.contextvars import get_contextvars
 
-from app.core.config import ModelRate, settings
+from app.core.config import settings
 from app.core.logging import get_logger
+from app.llm.cost import cost_usd
+from app.repositories.llm_calls import write_rows as _write_rows
 
 Role = Literal["main", "aux", "judge"]
 Operation = Literal["injection_detector"]
@@ -45,13 +46,6 @@ class ModelCall:
 
 
 calls: ContextVar[list[ModelCall] | None] = ContextVar("llm_calls", default=None)
-
-
-def cost_usd(rate: ModelRate | None, inputs: int | None, outputs: int | None) -> Decimal | None:
-    if rate is None or inputs is None or outputs is None:
-        return None
-    with localcontext(prec=50):
-        return (rate.input_per_million * inputs + rate.output_per_million * outputs) / Decimal(1_000_000)
 
 
 def _token_count(value: object) -> int | None:
@@ -95,21 +89,6 @@ class MeteredHttpClient(DefaultAsyncHttpxClient):
         finally:
             recording.append(ModelCall(payload["model"], inputs, outputs, round((monotonic() - started) * 1000),
                                        outcome, created_at))
-
-
-async def _write_rows(rows: list[tuple]) -> None:
-    async with await AsyncConnection.connect(settings.database_url, connect_timeout=1) as conn, conn.cursor() as cursor:
-        await cursor.execute("SET LOCAL statement_timeout = '750ms'")
-        await cursor.execute("SET LOCAL lock_timeout = '250ms'")
-        await cursor.executemany(
-            """
-            INSERT INTO llm_usage
-              (job_id, request_id, model, role, input_tokens, output_tokens, cost_usd,
-               duration_ms, outcome, created_at, operation)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-            """,
-            rows,
-        )
 
 
 async def record_calls(recording: list[ModelCall], role: Role, operation: Operation | None = None) -> None:

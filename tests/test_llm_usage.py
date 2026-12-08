@@ -101,12 +101,14 @@ async def test_usage_write_error_does_not_repeat_model(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_extractor_routes_to_aux(monkeypatch):
-    async def run(agent, prompt, *, role):
+    async def run(agent, prompt):
         assert agent.name == "Extractor"
-        assert role == "aux"
-        return '{"product_name":"Блендер","characteristics":{}}'
+        assert agent.model == "aux-for-test"
+        return SimpleNamespace(final_output='{"product_name":"Блендер","characteristics":{}}')
 
-    monkeypatch.setattr(pipeline, "run_agent", run)
+    monkeypatch.setattr(settings, "llm_aux_model", "aux-for-test")
+    monkeypatch.setattr(client, "setup_llm", lambda: None)
+    monkeypatch.setattr(client.Runner, "run", run)
     assert (await pipeline.extract("Блендер")).product_name == "Блендер"
 
 

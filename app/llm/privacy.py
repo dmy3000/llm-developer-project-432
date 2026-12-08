@@ -1,6 +1,7 @@
 """Маскирование контактов в данных, передаваемых документным агентам."""
 import re
 from collections.abc import Iterator
+from dataclasses import dataclass
 
 MASK = "[***]"
 SPACE = r"[\t \u00a0\u202f]"
@@ -16,7 +17,10 @@ INN = re.compile(
     rf"(?P<value>[0-9](?:(?:{SPACE}|-)?[0-9]){{11}}|[0-9](?:(?:{SPACE}|-)?[0-9]){{9}})"
     rf"(?!\w|(?:{SPACE}|-)?[0-9])", re.IGNORECASE,
 )
-EMAIL = re.compile(r"(?<![\w.+-])[\w.+%'-]+\s*@\s*(?:[\w-]+\s*\.\s*)+[\w-]{2,}(?![\w-])")
+EMAIL = re.compile(
+    rf"(?<![\w.+-])[\w.+%'-]+{SPACE}*@{SPACE}*"
+    rf"(?:(?:[\w-]+\.)+[\w-]{{2,}}|(?:[\w-]+{SPACE}*\.{SPACE}*)+[\w-]{{2,}})(?![\w-])"
+)
 
 
 def _strings(value: object) -> Iterator[str]:
@@ -103,6 +107,14 @@ def _digits(value: str) -> str:
     return re.sub(r"\D", "", value)
 
 
+@dataclass(frozen=True)
+class MaskedEntity:
+    kind: str
+    start: int
+    end: int
+    replacement: str
+
+
 class ContactMasker:
     """Стабильные метки в пределах задачи. Исходные значения остаются в памяти activity."""
 
@@ -111,7 +123,13 @@ class ContactMasker:
         self.counts: dict[str, int] = {}
 
     def mask(self, text: str, *, product_identifier: bool = False) -> tuple[str, dict[str, int]]:
+        cleaned, entities = self.mask_entities(text, product_identifier=product_identifier)
         hits = {}
+        for entity in entities:
+            hits[entity.kind] = hits.get(entity.kind, 0) + 1
+        return cleaned, hits
+
+    def mask_entities(self, text: str, *, product_identifier: bool = False) -> tuple[str, list[MaskedEntity]]:
         spans = []
         rules = (("email", EMAIL), ("phone", PHONE), ("phone", LABELED_PHONE), ("inn", INN),
                  ("phone", BARE_PHONE), ("inn", BARE_INN), ("card", CARD))
@@ -149,17 +167,19 @@ class ContactMasker:
                         break
 
         pieces = []
+        entities = []
         offset = 0
         for start, end, kind, canonical in sorted(spans):
             key = (kind, canonical)
             if key not in self.labels:
                 self.counts[kind] = self.counts.get(kind, 0) + 1
                 self.labels[key] = f"[{kind.upper()}_{self.counts[kind]}]"
-            hits[kind] = hits.get(kind, 0) + 1
-            pieces.extend((text[offset:start], self.labels[key]))
+            replacement = self.labels[key]
+            entities.append(MaskedEntity(kind, start, end, replacement))
+            pieces.extend((text[offset:start], replacement))
             offset = end
         pieces.append(text[offset:])
-        return "".join(pieces), hits
+        return "".join(pieces), entities
 
     def payload(self, value):
         if isinstance(value, str):

@@ -6,7 +6,7 @@ from structlog.contextvars import bound_contextvars
 
 from app.core.db import close_pool, pool
 from app.core.logging import get_logger, setup_logging
-from app.routers import cards, documents, health, jobs, search, workflows
+from app.routers import cards, documents, generate, health, jobs, search, workflows
 
 log = get_logger(__name__)
 
@@ -38,6 +38,7 @@ async def identify_request(request: Request, call_next):
 
 app.include_router(cards.router)
 app.include_router(jobs.router)
+app.include_router(generate.router)
 app.include_router(workflows.router)
 app.include_router(health.router)
 app.include_router(documents.router)

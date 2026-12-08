@@ -5,14 +5,16 @@ import re
 
 from pydantic import ValidationError
 
+from app.agents.prompts import structured_card_agent
 from app.core.config import settings
 from app.core.logging import get_logger
 from app.llm import client as llm
+from app.llm.client import run_agent
 from app.schemas import CardSelection, StructuredCard, SupplierFacts
-from app.schemas.cards import TitleRepair, field_key
+from app.schemas.cards import CardDraft, TitleRepair, field_key
 from app.services import pipeline
 from app.services.card_facts import UNKNOWN_DESCRIPTION, render_card
-from app.services.json_utils import JsonResponseError, read_json_object
+from app.services.json_utils import JsonResponseError, parse_llm_json, read_json_object
 
 log = get_logger(__name__)
 
@@ -21,6 +23,7 @@ BLENDER_FIELDS = ("Модель", "Мощность", "Количество ск
 GENERAL_FIELDS = ("Модель", "Гарантия")
 MAX_REPAIRS = 2
 CARD_SCHEMA = StructuredCard.model_json_schema()
+CONTRACT_CARD_SCHEMA = CardDraft.model_json_schema()
 TITLE_SCHEMA = TitleRepair.model_json_schema()
 TITLE_SCHEMA.pop("title")
 TITLE_SCHEMA["properties"]["title"].pop("title")
@@ -34,6 +37,51 @@ class StructuredOutputError(RuntimeError):
 
 class CardFactsError(ValueError):
     """Ответ расходится с подтверждёнными данными."""
+
+
+class CardValidationError(ValueError):
+    """Модель исчерпала попытки вернуть черновик по схеме."""
+
+
+async def validate_or_retry(prompt: str) -> CardDraft:
+    original = f"Верни JSON по схеме: {json.dumps(CONTRACT_CARD_SCHEMA, ensure_ascii=False)}\n\n{prompt}"
+    request = original
+    for _ in range(MAX_REPAIRS + 1):
+        try:
+            raw = await run_agent(structured_card_agent, request)
+            return CardDraft.model_validate(parse_llm_json(raw))
+        except (JsonResponseError, ValidationError) as error:
+            reason = _validation_message(error)
+            request = f"{original}\n\nИсправь предыдущий ответ. Ошибка: {reason}"
+    raise CardValidationError(reason)
+
+
+def _validation_message(error: JsonResponseError | ValidationError) -> str:
+    if isinstance(error, JsonResponseError):
+        return str(error)
+    return ". ".join(
+        f"{'.'.join(map(str, item['loc'])) or 'карточка'}: {item['msg']}"
+        for item in error.errors(include_url=False, include_context=False, include_input=False)
+    )
+
+
+async def regenerate_field(draft: CardDraft, field: str, error: str) -> CardDraft:
+    if field not in CardDraft.model_fields:
+        raise CardValidationError("Неизвестное поле карточки")
+    prompt = (f"Исправь только поле {field!r}. Верни JSON-объект с одним этим полем. "
+              f"Ошибка: {error}\nКарточка: {draft.model_dump_json()}")
+    try:
+        raw = await run_agent(structured_card_agent, prompt)
+        parsed = parse_llm_json(raw)
+        if field not in parsed:
+            raise CardValidationError(f"Ответ не содержит поле {field}")
+        return CardDraft.model_validate({**draft.model_dump(), field: parsed[field]})
+    except (JsonResponseError, ValidationError) as validation_error:
+        raise CardValidationError(_validation_message(validation_error)) from None
+
+
+def confidence_gate(draft: CardDraft) -> str:
+    return "done" if draft.confidence >= settings.card_confidence_threshold else "needs_review"
 
 
 def product_profile(product_name: str) -> tuple[str, ...]:

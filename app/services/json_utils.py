@@ -2,8 +2,12 @@
 import json
 
 
-class JsonResponseError(ValueError):
+class LLMJsonError(ValueError):
     pass
+
+
+class JsonResponseError(LLMJsonError):
+    """Ошибка разбора в существующих пайплайнах и отчётах."""
 
 
 def _unique_pairs(pairs: list[tuple]) -> dict:
@@ -18,7 +22,7 @@ def _reject_constant(_value: str) -> None:
 
 
 def read_json_object(text: str | None) -> dict:
-    if not text or not text.strip():
+    if not isinstance(text, str) or not text.strip():
         raise JsonResponseError("Модель вернула пустой ответ")
 
     objects = []
@@ -57,3 +61,7 @@ def read_json_object(text: str | None) -> dict:
     if stack or len(objects) != 1 or not isinstance(objects[0], dict):
         raise JsonResponseError("В ответе должен быть ровно один полный JSON-объект")
     return objects[0]
+
+
+def parse_llm_json(text: str | None) -> dict:
+    return read_json_object(text)

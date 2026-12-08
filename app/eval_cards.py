@@ -30,6 +30,7 @@ from app.core.db import close_pool, connection
 from app.core.logging import setup_logging
 from app.llm.client import run_agent
 from app.llm.privacy import ContactMasker, redact_payload
+from app.repositories.llm_calls import usage_for_job
 from app.schemas.cards import (
     PRODUCT_TITLE_FIELD,
     DocumentCard,
@@ -219,16 +220,8 @@ async def load_document(api: httpx.AsyncClient, name: str, timeout: float) -> di
 
 
 def usage_for(job_id: str) -> list[dict]:
-    with connection() as conn, conn.cursor(row_factory=dict_row) as cursor:
-        rows = cursor.execute(
-            """
-            SELECT model, role, count(*) AS calls, sum(input_tokens) AS input_tokens,
-                   sum(output_tokens) AS output_tokens, count(*) FILTER (WHERE cost_usd IS NULL) AS unknown_cost,
-                   sum(cost_usd)::text AS known_cost_usd, sum(duration_ms) AS duration_ms
-            FROM llm_usage WHERE job_id = %s GROUP BY model, role ORDER BY role, model
-            """,
-            (job_id,),
-        ).fetchall()
+    with connection() as conn:
+        rows = usage_for_job(conn, job_id)
     for row in rows:
         for key in ("input_tokens", "output_tokens", "duration_ms"):
             if row[key] is not None:

@@ -58,8 +58,9 @@ def test_extract_parses_json_with_markdown_fencing(fake_llm):
 
 def test_pipeline_approves_on_first_critique(fake_llm):
     fake_llm["scenario"] += [_facts(), CardSelection(), CritiqueReport(verdict="approve")]
-    draft, attempts, verdict = asyncio.run(steps.run_pipeline(SOURCE))
+    draft, attempts, verdict, status = asyncio.run(steps.run_pipeline(SOURCE))
     assert verdict == "approved"
+    assert status == "done"
     assert attempts == 1
     assert draft.title == _facts().product_name
     assert draft.characteristics == _facts().characteristics
@@ -337,8 +338,9 @@ def test_pipeline_regenerates_until_max_attempts(fake_llm):
         CardSelection(), CritiqueReport(verdict="regenerate", issues=["Покажи мощность"]),
         CardSelection(), CritiqueReport(verdict="regenerate", issues=["Покажи материал ножки"]),
     ]
-    draft, attempts, verdict = asyncio.run(steps.run_pipeline(SOURCE, max_attempts=3))
+    draft, attempts, verdict, status = asyncio.run(steps.run_pipeline(SOURCE, max_attempts=3))
     assert verdict == "rejected"
+    assert status == "rejected"
     assert attempts == 3
     assert draft is not None
 

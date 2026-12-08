@@ -100,6 +100,7 @@ class Filters:
     article: str | None = None
     document_ids: tuple[str, ...] | None = None
     fragment_ids: tuple[str, ...] | None = None
+    semantic_threshold: float | None = None
 
 
 def vector_parameter(values: list[float]) -> str:
@@ -181,7 +182,8 @@ def _params(filters: Filters, limit: int) -> dict:
         "document_ids": list(filters.document_ids) if filters.document_ids is not None else None,
         "fragment_ids": list(filters.fragment_ids) if filters.fragment_ids is not None else None,
         "limit": limit, "candidate_limit": min(max(limit * 4, 20), 200),
-        "semantic_threshold": settings.search_semantic_threshold,
+        "semantic_threshold": (settings.search_semantic_threshold if filters.semantic_threshold is None
+                               else filters.semantic_threshold),
         "keyword_threshold": settings.search_keyword_threshold,
     }
 

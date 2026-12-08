@@ -20,6 +20,7 @@ def parse(data: bytes) -> Iterator[Fragment]:
                     yield Fragment(
                         content, page, "logical", sheet.title,
                         {"sheet": sheet.title, "row": row}, article, brand,
+                        (headers, tuple(normalize(str(cell)) if cell is not None else "" for cell in cells)),
                     )
     finally:
         workbook.close()

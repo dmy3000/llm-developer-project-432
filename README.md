@@ -22,7 +22,7 @@ xlsx, строит по ним поисковый индекс и генерир
 
 ## Запуск с нуля
 
-Понадобятся Python 3.12, Docker с Compose, `make`, `curl`, `jq` и работающий
+Понадобятся Python 3.12, `uv`, Docker с Compose, `make`, `curl`, `jq` и работающий
 OpenAI-совместимый сервер моделей. Локальный прогон использовал LM Studio с
 `gemma-4-e2b-it-mlx` для генерации и оценки и `qwen2.5-1.5b-instruct-mlx`
 для критика и детектора. Если имена моделей у сервера отличаются, возьмите
@@ -31,9 +31,6 @@ OpenAI-совместимый сервер моделей. Локальный п
 ```bash
 git clone https://github.com/dmy3000/llm-developer-project-432.git
 cd llm-developer-project-432
-python3.12 -m venv .venv
-source .venv/bin/activate
-python -m pip install --require-hashes -r requirements-dev.lock.txt
 cp .env.example .env
 ```
 
@@ -54,7 +51,8 @@ LLM_RATES={"gemma-4-e2b-it-mlx":{"input_per_million":0,"output_per_million":0},"
 
 ```bash
 make infra
-make migrate
+make setup
+source .venv/bin/activate
 python -m app.index_embeddings --download
 python -m app.index_embeddings --activate
 make api
@@ -111,18 +109,19 @@ make lint
 python -m pytest -q
 ```
 
-Диапазоны прямых зависимостей описаны в `requirements.txt` и
-`requirements-dev.txt`. Файл `requirements-dev.lock.txt` фиксирует версии
-пакетов и хеши дистрибутивов для Python 3.12. Используйте `uv`, чтобы
-пересобрать lock-файл после изменения списка прямых зависимостей.
+Прямые зависимости и группа `dev` заданы в `pyproject.toml`. Файл `uv.lock`
+фиксирует версии пакетов и хеши дистрибутивов для Python 3.12. Команда
+`make setup` устанавливает их и применяет миграции к базе из `DATABASE_URL`.
+При повторном запуске применённые миграции пропускаются. Для обновления
+зависимостей измените `pyproject.toml` и пересоберите lock-файл.
 
 ```bash
-uv pip compile --universal --python-version 3.12 --generate-hashes \
-  --no-header --no-annotate requirements-dev.txt -o requirements-dev.lock.txt
+uv lock
+uv sync --frozen
+uv pip check
 ```
 
-После обновления проверьте установку по lock-файлу в пустом окружении
-и выполните `python -m pip check`.
+Файлы `requirements*.txt` оставлены для прежней установки через `pip`.
 
 Для полной регрессии укажите `HEXLET_TEST_DATABASE_URL` и
 `HEXLET_TEST_TEMPORAL_HOST` своего учебного окружения. Тесты PostgreSQL
@@ -218,6 +217,12 @@ curl -fsSG http://127.0.0.1:8000/search \
 поиск использует только готовые векторы активной ревизии, а полнотекстовый
 поиск доступен по всем разобранным фрагментам.
 
+Миграция `0011_hexlet_contract` добавляет представление `chunks` с записью
+в `document_fragments`. Для контракта Хекслета оно принимает порядковые номера
+с нуля и отдельные 768-мерные векторы. Записи приложения доступны с прежними ID,
+а его 384-мерные векторы и активная ревизия сохраняются. Поля `documents.kind`
+и `documents.content_hash` соответствуют существующим `format` и `sha256`.
+
 ### Карточка по документам
 
 После `make migrate` запустите API и воркер Temporal с активной локальной
@@ -235,6 +240,7 @@ curl -fsS http://127.0.0.1:8000/jobs/from-documents \
 фрагментов и координатами источников. Решение передаётся через
 `POST /workflows/{workflow_id}/approve` или `POST /workflows/{workflow_id}/request-changes`.
 В состоянии `needs_review` задача показывает причину блокировки и принимает отказ.
+Маршрут `POST /generate` принимает тот же запрос и запускает тот же процесс.
 
 Известный артикул можно указать внутри фразы, например «Сделай карточку BLD-800».
 При нескольких артикулах уточните подсказку. Решение считается принятым после

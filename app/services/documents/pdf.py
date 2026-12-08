@@ -9,6 +9,7 @@ from pypdf import PdfReader
 from app.services.documents.common import (
     DocumentError,
     Fragment,
+    PdfNoTextLayer,
     normalize,
     text_chunks,
 )
@@ -47,7 +48,7 @@ def parse(data: bytes) -> Iterator[Fragment]:
         raise DocumentError("PDF защищён паролем")
     pages = [[line.strip() for line in page.extract_text().splitlines() if normalize(line)] for page in reader.pages]
     if not any(pages):
-        raise DocumentError("В PDF отсутствует текстовый слой. Для скана требуется OCR")
+        raise PdfNoTextLayer("В PDF отсутствует текстовый слой. Для скана требуется OCR")
     document_text = "\n".join(line for lines in pages for line in lines)
     article = _single_match(ARTICLE, document_text)
     brand = _single_match(BRAND, document_text)

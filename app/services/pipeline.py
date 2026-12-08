@@ -11,9 +11,12 @@ import json
 from pydantic import ValidationError
 
 from app.agents.prompts import critic_agent, extractor_agent, generator_agent
+from app.core.config import settings
 from app.core.logging import get_logger
 from app.llm.client import run_agent
 from app.schemas import CardDraft, CardSelection, CritiqueReport, SupplierFacts
+from app.schemas.cards import MAX_TITLE_LENGTH
+from app.schemas.cards import CardDraft as ContractCardDraft
 from app.services.card_facts import (
     draft_issues,
     fact_lines,
@@ -26,7 +29,7 @@ log = get_logger(__name__)
 
 async def extract(supplier_text: str) -> SupplierFacts:
     log.info("step_extract_start")
-    result = await run_agent(extractor_agent, supplier_text, role="aux")
+    result = await run_agent(extractor_agent, supplier_text)
     if not isinstance(result, SupplierFacts):
         result = SupplierFacts.model_validate_json(_ensure_json(result))
     return verify_source_facts(supplier_text, result)
@@ -62,7 +65,7 @@ async def critique(facts: SupplierFacts, draft: CardDraft) -> CritiqueReport:
         f"Факты о товаре:\n{facts.model_dump_json(indent=2)}"
         f"\n\nЧерновик карточки для проверки:\n{draft.model_dump_json(indent=2)}"
     )
-    result = await run_agent(critic_agent, prompt, role="aux")
+    result = await run_agent(critic_agent, prompt)
     if isinstance(result, CritiqueReport):
         return result
     return CritiqueReport.model_validate_json(_ensure_json(result))
@@ -79,10 +82,10 @@ def _ensure_json(text) -> str:
 
 async def run_pipeline(
     supplier_text: str, max_attempts: int = 3
-) -> tuple[CardDraft, int, str]:
+) -> tuple[ContractCardDraft, int, str, str]:
     """Полный цикл: extract → (generate → critique → feedback)* → итог.
 
-    Возвращает (итоговый черновик, число генераций, вердикт).
+    Возвращает (итоговый черновик, число генераций, вердикт, статус).
     """
     if max_attempts < 1:
         raise ValueError("Нужна хотя бы одна попытка генерации")
@@ -93,9 +96,16 @@ async def run_pipeline(
         draft = await generate(facts, feedback)
         report = await critique(facts, draft)
         if report.verdict == "approve":
-            return draft, attempt, "approved"
+            break
         feedback = report.issues
         if attempt < max_attempts:
             log.info("pipeline_regenerate", attempt=attempt, issues_count=len(feedback))
 
-    return draft, max_attempts, "rejected"
+    total = len(facts.characteristics) + len(facts.missing_fields)
+    confidence = len(facts.characteristics) / total if total else 0.0
+    result = ContractCardDraft.model_validate({**draft.model_dump(), "title": draft.title[:MAX_TITLE_LENGTH],
+                                               "missing_fields": facts.missing_fields, "confidence": confidence})
+    if report.verdict == "regenerate":
+        return result, attempt, "rejected", "rejected"
+    status = "done" if confidence >= settings.card_confidence_threshold else "needs_review"
+    return result, attempt, "approved", status

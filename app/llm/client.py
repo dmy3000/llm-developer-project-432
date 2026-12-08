@@ -73,7 +73,7 @@ def is_permanent_model_error(exc: Exception) -> bool:
 
 
 async def run_agent(
-    agent: Agent, prompt: str, *, role: Role = "main", deadline: float | None = None,
+    agent: Agent, prompt: str, *, role: Role | None = None, deadline: float | None = None,
     operation: Operation | None = None, budget: ModelCallBudget | None = None,
 ):
     """Запустить агента с ретраями: экспоненциальная задержка + jitter.
@@ -81,6 +81,8 @@ async def run_agent(
     За повторы вызовов LLM отвечает клиент. За повторы шагов отвечает workflow.
     """
     setup_llm()
+    if role is None:
+        role = "aux" if agent.name in {"Extractor", "Critic"} else "main"
     model = {"aux": settings.llm_aux_model, "judge": settings.llm_judge_model}.get(role)
     if model is not None and model != agent.model:
         agent = agent.clone(model=model)

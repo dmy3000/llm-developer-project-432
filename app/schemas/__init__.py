@@ -1,5 +1,4 @@
 from app.schemas.cards import (
-    CardDraft,
     CardResult,
     CardSelection,
     CritiqueReport,
@@ -7,6 +6,7 @@ from app.schemas.cards import (
     SupplierFacts,
 )
 from app.schemas.jobs import JobIn, JobOut
+from app.schemas.legacy import CardDraft
 
 __all__ = [
     "CardDraft", "CardResult", "CardSelection", "CritiqueReport", "JobIn", "JobOut",

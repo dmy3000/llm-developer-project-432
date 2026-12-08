@@ -21,6 +21,10 @@ class DocumentError(ValueError):
     """Файл нельзя разобрать. Сообщение пригодно для выдачи через API."""
 
 
+class PdfNoTextLayer(DocumentError):
+    """PDF без текстового слоя."""
+
+
 @dataclass(frozen=True)
 class Fragment:
     content: str
@@ -30,6 +34,7 @@ class Fragment:
     location: dict[str, int | str]
     article: str | None = None
     brand: str | None = None
+    rows: tuple[tuple[str, ...], ...] = ()
 
 
 def normalize(text: str) -> str:

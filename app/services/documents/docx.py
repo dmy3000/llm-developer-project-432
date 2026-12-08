@@ -38,12 +38,14 @@ def parse(data: bytes) -> Iterator[Fragment]:
                 content = " | ".join(cell for cell in first_row if cell)
                 if content:
                     emitted = True
-                    yield Fragment(content, page, "logical", section, {"table": tables, "row": 1})
+                    yield Fragment(content, page, "logical", section, {"table": tables, "row": 1}, rows=(first_row,))
                 continue
             for row, item in enumerate(rows[1:], start=2):
-                content, article, brand = table_row(first_row, tuple(cell.text for cell in item.cells))
+                cells = tuple(normalize(cell.text) for cell in item.cells)
+                content, article, brand = table_row(first_row, cells)
                 if content:
                     emitted = True
                     yield Fragment(
-                        content, page, "logical", section, {"table": tables, "row": row}, article, brand,
+                        content, page, "logical", section, {"table": tables, "row": row},
+                        article, brand, (first_row, cells),
                     )

@@ -30,6 +30,7 @@ class Settings(BaseSettings):
     document_security_exclusion_threshold: int = Field(default=1, ge=0)
     document_detector_max_calls: int = Field(default=6, ge=0, le=30)
     document_detector_timeout_s: float = Field(default=12.0, gt=0, le=60, allow_inf_nan=False)
+    suspicious_chunk_limit: int = Field(default=2, ge=0)
 
     embedding_model_id: str = "intfloat/multilingual-e5-small"
     embedding_revision: str = Field(
@@ -37,6 +38,7 @@ class Settings(BaseSettings):
     )
     embedding_cache_dir: Path = Path(".models")
     embedding_dimensions: int = Field(default=384, gt=0)
+    embed_dim: int = Field(default=768, ge=768, le=768)
     embedding_batch_size: int = Field(default=8, ge=1, le=64)
     search_semantic_threshold: float = Field(default=0.83, ge=-1, le=1, allow_inf_nan=False)
     search_keyword_threshold: float = Field(default=0.01, ge=0, allow_inf_nan=False)

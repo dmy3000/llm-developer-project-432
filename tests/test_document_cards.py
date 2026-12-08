@@ -2,12 +2,14 @@ import asyncio
 import json
 import os
 from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
 
 import httpx
 import pytest
+from psycopg.types.json import Jsonb
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 from temporalio.worker import Replayer, Worker
@@ -23,6 +25,7 @@ from app.schemas.jobs import DocumentJobIn
 from app.schemas.search import SearchHit
 from app.schemas.security import SecurityReport, SecurityScreening
 from app.services import document_cards, document_security, embeddings
+from app.services.documents import parse_to_chunks
 from app.services.documents.processing import process_document
 from app.services.search_index import backfill
 from app.temporal.activities import write_job_status
@@ -227,7 +230,7 @@ def _fake_model(monkeypatch, scenario, outsider, history):
         if scenario == "approve":
             fields["Гарантия"] = claim("24 месяца", "Гарантия 24 месяца")
             fields["Материал ножки"] = claim("нержающая сталь", "Материал ножки нержавеющая сталь")
-        if scenario == "outside":
+        if scenario in {"outside", "contract_outside"}:
             fields["Мощность"]["fragment_id"] = f"{outsider[0]}:1"
         if scenario == "unsafe_output":
             fields["Контакт"] = claim("proof@example.invalid", "Мощность 800 Вт")
@@ -251,6 +254,25 @@ async def _await_state(api, job_id, handle, expected):
                 if await handle.query("current_status") == expected:
                     return body
             await asyncio.sleep(0.1)
+
+
+def _seed_contract_document() -> tuple[str, set[str]]:
+    doc_id = "contract-blender"
+    filename = "blender_passport.pdf"
+    data = (DATA / filename).read_bytes()
+    items = parse_to_chunks(data, "pdf", doc_id)
+    vector = str([1.0] + [0.0] * (settings.embed_dim - 1))
+    with connection() as conn, conn.cursor() as cursor:
+        cursor.execute("""
+            INSERT INTO documents (id, filename, content_hash, kind, status)
+            VALUES (%s, %s, %s, 'pdf', 'indexed')
+        """, (doc_id, filename, sha256(data).hexdigest()))
+        cursor.executemany("""
+            INSERT INTO chunks (id, doc_id, ordinal, text, metadata, embedding)
+            VALUES (%s, %s, %s, %s, %s, %s::vector)
+        """, [(f"contract-source-{index}", doc_id, index, item["text"], Jsonb(item["metadata"]), vector)
+              for index, item in enumerate(items)])
+    return doc_id, {f"{doc_id}:{index}" for index in range(1, len(items) + 1)}
 
 
 async def _race_decisions(api, handle, winner, monkeypatch):
@@ -292,7 +314,7 @@ async def _race_decisions(api, handle, winner, monkeypatch):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("scenario", (
     "approve", "unknown_then_valid", "outside", "unsupported", "unsafe_output", "unsafe_instruction", "screen_blocked",
-    "race_approve", "race_reject", "retry_after_restart",
+    "race_approve", "race_reject", "retry_after_restart", "contract", "contract_outside",
 ))
 async def test_document_job_end_to_end(database, monkeypatch, scenario):
     temporal_host = os.getenv("HEXLET_TEST_TEMPORAL_HOST")
@@ -313,6 +335,8 @@ async def test_document_job_end_to_end(database, monkeypatch, scenario):
     history = []
     outsider = []
     _fake_model(monkeypatch, scenario, outsider, history)
+    contract_case = scenario in {"contract", "contract_outside"}
+    path = "/generate" if contract_case else "/jobs/from-documents"
     if scenario == "screen_blocked":
         monkeypatch.setattr(settings, "llm_aux_model", None)
         monkeypatch.setattr(settings, "document_security_exclusion_threshold", 0)
@@ -341,24 +365,27 @@ async def test_document_job_end_to_end(database, monkeypatch, scenario):
                 outside_id = await upload("kettle_spec.xlsx")
                 outsider.append(outside_id)
                 await asyncio.wait_for(client.get_workflow_handle(f"document-{outside_id}").result(), 30)
-                doc_id = await upload("kettle_manual.pdf" if scenario == "screen_blocked" else "blender_passport.pdf")
+                if contract_case:
+                    doc_id, contract_sources = await asyncio.to_thread(_seed_contract_document)
+                else:
+                    doc_id = await upload("kettle_manual.pdf" if scenario == "screen_blocked" else "blender_passport.pdf")
                 payload = {"document_ids": [doc_id], "hint": None if scenario == "screen_blocked" else "BLD-800"}
                 headers = {"Idempotency-Key": scenario}
-                started = await api.post("/jobs/from-documents", json=payload, headers=headers)
+                started = await api.post(path, json=payload, headers=headers)
                 assert started.status_code == 202, started.text
                 job_id = started.json()["id"]
                 workflow_id = started.json()["workflow_id"]
                 handle = client.get_workflow_handle(workflow_id)
-                repeat = await api.post("/jobs/from-documents", json=payload, headers=headers)
+                repeat = await api.post(path, json=payload, headers=headers)
                 assert repeat.json() == started.json()
-                conflict = await api.post("/jobs/from-documents", json={**payload, "hint": "ещё"}, headers=headers)
+                conflict = await api.post(path, json={**payload, "hint": "ещё"}, headers=headers)
                 assert conflict.status_code == 409
                 security_cases = {
                     "unsafe_output": ("unsafe_output", 1),
                     "unsafe_instruction": ("unsafe_output", 1),
                     "screen_blocked": ("exclusion_threshold", 0),
                 }
-                blocked = scenario in {"outside", "unsupported", *security_cases}
+                blocked = scenario in {"outside", "contract_outside", "unsupported", *security_cases}
                 state = await _await_state(api, job_id, handle, "needs_review" if blocked else "awaiting_approval")
                 if blocked:
                     assert state["result"] is None
@@ -371,7 +398,7 @@ async def test_document_job_end_to_end(database, monkeypatch, scenario):
                     else:
                         assert state["attempts"] == 2
                         issue = (
-                            "в переданном контексте" if scenario == "outside"
+                            "в переданном контексте" if scenario in {"outside", "contract_outside"}
                             else "Цитата о цвете не подтверждает страну"
                         )
                         assert issue in state["error"]
@@ -450,10 +477,16 @@ async def test_document_job_end_to_end(database, monkeypatch, scenario):
 
     prompts = [payload for role, payload in history if role == "generator"]
     assert all({source["document_id"] for source in fields["источники"]} == {doc_id} for fields in prompts)
+    if contract_case:
+        assert prompts
+        included = {source["id"] for prompt in prompts for source in prompt["источники"]}
+        assert included and included <= contract_sources
+        if scenario == "contract":
+            assert {source["fragment_id"] for source in persisted["result"]["sources"]} <= included
     if scenario == "unknown_then_valid":
         assert any("missing:1" in issue for issue in prompts[1]["замечания"])
         assert sum(role == "critic" for role, _ in history) == 1
-    elif scenario in {"outside", "unsafe_output", "unsafe_instruction"}:
+    elif scenario in {"outside", "contract_outside", "unsafe_output", "unsafe_instruction"}:
         assert all(role != "critic" for role, _ in history)
     elif scenario == "screen_blocked":
         assert not history

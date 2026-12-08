@@ -67,7 +67,7 @@ def test_revision_migration_preserves_existing_vectors(database, tmp_path, model
         before = conn.execute(select).fetchall()
     assert apply_migrations(database) == [
         "0006_embedding_revision", "0007_document_jobs", "0008_document_decisions", "0009_llm_usage",
-        "0010_document_security",
+        "0010_document_security", "0011_hexlet_contract",
     ]
     assert apply_migrations(database) == []
     with connection() as conn:
