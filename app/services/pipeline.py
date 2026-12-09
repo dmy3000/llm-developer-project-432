@@ -79,7 +79,12 @@ async def generate(
 async def critique(facts: SupplierFacts, draft: CardDraft, *, allow_fact_title: bool = False) -> CritiqueReport:
     issues = draft_issues(facts, draft, allow_fact_title=allow_fact_title)
     if issues:
-        log.info("critique_rule_rejected", issues_count=len(issues))
+        # Значения из черновика добавляются в замечания в кавычках «…».
+        log.info(
+            "critique_rule_rejected",
+            issues_count=len(issues),
+            issues=[issue.partition(" «")[0] for issue in issues],
+        )
         return CritiqueReport(verdict="regenerate", issues=issues)
 
     prompt = (

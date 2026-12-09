@@ -3,6 +3,7 @@ import asyncio
 import json
 
 import pytest
+from structlog.testing import capture_logs
 
 from app.llm import client as llm_client
 from app.schemas import CardDraft, CardSelection, CritiqueReport, SupplierFacts
@@ -427,23 +428,30 @@ def test_invalid_fact_selection_uses_confirmed_facts(fake_llm):
     assert draft.characteristics == _facts().characteristics
 
 
-@pytest.mark.parametrize(("changes", "message"), [
-    ({"characteristics": {"Материал корпуса": "нержавеющая сталь"}}, "Материал корпуса"),
-    ({"characteristics": {"Мощность": "900 Вт"}}, "900 Вт"),
-    ({"description": "Корпус изготовлен из нержавеющей стали."}, "Корпус изготовлен"),
-    ({"benefits": ["Гарантирован долгий срок службы"]}, "Гарантирован долгий срок службы"),
-    ({"title": "Блендер 900 Вт"}, "Заголовок расходится"),
+@pytest.mark.parametrize(("changes", "message", "logged_issue"), [
+    ({"characteristics": {"Материал корпуса": "нержавеющая сталь"}}, "Материал корпуса",
+     "Источник не подтверждает характеристику"),
+    ({"characteristics": {"Мощность": "900 Вт"}}, "900 Вт", "Источник не подтверждает характеристику"),
+    ({"description": "Корпус изготовлен из нержавеющей стали."}, "Корпус изготовлен",
+     "Источник не подтверждает строку описания"),
+    ({"benefits": ["Гарантирован долгий срок службы"]}, "Гарантирован долгий срок службы",
+     "Источник не подтверждает преимущество"),
+    ({"title": "Блендер 900 Вт"}, "Заголовок расходится", "Заголовок расходится с названием, подтверждённым источником."),
 ])
-def test_fabricated_claims_are_rejected_before_llm(fake_llm, changes, message):
+def test_fabricated_claims_are_rejected_before_llm(fake_llm, changes, message, logged_issue):
     fake_llm["scenario"].append(CritiqueReport(verdict="approve"))
     facts = _facts()
     draft = render_card(facts, CardSelection()).model_copy(update=changes)
 
-    report = asyncio.run(steps.critique(facts, draft))
+    with capture_logs() as logs:
+        report = asyncio.run(steps.critique(facts, draft))
 
     assert report.verdict == "regenerate"
     assert any(message in issue for issue in report.issues)
     assert fake_llm["calls"]["n"] == 0
+    assert logs == [{
+        "event": "critique_rule_rejected", "issues_count": 1, "issues": [logged_issue], "log_level": "info",
+    }]
 
 
 @pytest.mark.parametrize("title_length", [29, 60, 61])
@@ -452,7 +460,8 @@ def test_title_length_is_checked_in_python(fake_llm, title_length):
     facts = _facts().model_copy(update={"product_name": "А" * title_length})
     draft = render_card(facts, CardSelection()).model_copy(update={"title": facts.product_name})
 
-    report = asyncio.run(steps.critique(facts, draft))
+    with capture_logs() as logs:
+        report = asyncio.run(steps.critique(facts, draft))
 
     if title_length <= 60:
         assert report.verdict == "approve"
@@ -460,6 +469,7 @@ def test_title_length_is_checked_in_python(fake_llm, title_length):
     else:
         assert report.verdict == "regenerate"
         assert "61" in report.issues[0]
+        assert logs[0]["issues"] == report.issues
         assert fake_llm["calls"]["n"] == 0
 
 
