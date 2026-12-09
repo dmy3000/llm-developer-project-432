@@ -348,14 +348,18 @@ def _blender_title_parts(name: str) -> tuple[str, str] | None:
 
 def put_confirmed_model_first(facts: SupplierFacts, title: str) -> str:
     """Перенести модель из подтверждённого названия, сохранив суффикс целиком."""
-    name = _title(facts)
-    heading, separator, suffix = title.partition("; ")
-    if len(title) > MAX_TITLE_LENGTH or title != title.strip() or _normalize(heading).casefold() != name.casefold():
+    if len(title) > MAX_TITLE_LENGTH or title != title.strip():
         return title
-    if parts := _blender_title_parts(name):
-        product, model = parts
-        return f"{model} — {product}{separator}{suffix}"
-    return title
+    heading, separator, suffix = title.partition("; ")
+    proposed = _blender_title_parts(_normalize(heading))
+    confirmed = _blender_title_parts(_title(facts))
+    if not proposed or not confirmed:
+        return title
+    kind, model = confirmed
+    proposed_kind, proposed_model = proposed
+    if proposed_model.casefold() != model.casefold() or proposed_kind not in (kind, " ".join(reversed(kind.split()))):
+        return title
+    return f"{model} — {proposed_kind}{separator}{suffix}"
 
 
 def _is_supported_title(facts: SupplierFacts, title: str) -> bool:
@@ -370,7 +374,7 @@ def _is_supported_title(facts: SupplierFacts, title: str) -> bool:
             names.update(f"{model}{separator}{kind}" for separator in (" — ", " – ", " - ", ", ", " "))
 
     # Сравниваем характеристику целиком, включая единицу измерения и оговорки.
-    normalized = _normalize(title)
+    normalized = _normalize(put_confirmed_model_first(facts, title))
     if normalized.casefold() in names:
         return True
     heading, separator, fact = normalized.partition("; ")

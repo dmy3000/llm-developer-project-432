@@ -9,7 +9,7 @@ from app.llm import client as llm_client
 from app.schemas import CardDraft, CardSelection, CritiqueReport, SupplierFacts
 from app.schemas.cards import CardDraft as ContractCardDraft
 from app.services import pipeline as steps
-from app.services.card_facts import render_card
+from app.services.card_facts import _is_supported_title, render_card
 
 SOURCE = (
     "Блендер погружной «МиксерПро 800». Мощность — 800 Вт. Питание — 220 В, 50 Гц. "
@@ -79,9 +79,18 @@ def test_pipeline_approves_on_first_critique(fake_llm, selection):
     assert draft.characteristics == _facts().characteristics
 
 
+@pytest.mark.parametrize("title, supported", [
+    ("Погружной блендер «МиксерПро 800»", True),
+    ("Беспроводной погружной блендер «МиксерПро 800»", False),
+])
+def test_supported_title_rephrasing(title, supported):
+    assert _is_supported_title(_facts(), title) is supported
+
+
 @pytest.mark.parametrize("product_name, title, expected_title", [
     (_facts().product_name, "МиксерПро 800 — погружной блендер", "МиксерПро 800 — погружной блендер"),
     (_facts().product_name, "Блендер погружной «МиксерПро 800»", "МиксерПро 800 — блендер погружной"),
+    (_facts().product_name, "Погружной блендер «МиксерПро 800»", "МиксерПро 800 — погружной блендер"),
     (
         _facts().product_name,
         "МиксерПро 800; Мощность: 800 Вт, только в турборежиме",
@@ -123,6 +132,9 @@ def test_pipeline_approves_with_full_draft_response(fake_llm, monkeypatch, produ
 
 
 @pytest.mark.parametrize("title, characteristics", [
+    ("Беспроводной погружной блендер «МиксерПро 800»", {"Питание": "220 В"}),
+    ("Стационарный блендер «МиксерПро 800»", {"Питание": "220 В"}),
+    ("Погружной блендер «МиксерПро 800»; Мощность: 800 Вт", {"Мощность": "800 Вт, только в турборежиме"}),
     ("МиксерПро 900 — погружной блендер", {"Питание": "220 В"}),
     ("Блендер погружной «МиксерПро 900»", {"Питание": "220 В"}),
     ("МиксерПро 800; Мощность: 800 Вт", {"Питание": "220 В"}),
