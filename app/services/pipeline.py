@@ -10,7 +10,12 @@ import json
 
 from pydantic import ValidationError
 
-from app.agents.prompts import critic_agent, extractor_agent, generator_agent
+from app.agents.prompts import (
+    critic_agent,
+    draft_generator_agent,
+    extractor_agent,
+    generator_agent,
+)
 from app.core.config import settings
 from app.core.logging import get_logger
 from app.llm.client import run_agent
@@ -19,7 +24,6 @@ from app.schemas.cards import CardDraft as ContractCardDraft
 from app.services.card_facts import (
     draft_issues,
     fact_lines,
-    put_confirmed_model_first,
     render_card,
     verify_source_facts,
 )
@@ -41,9 +45,7 @@ async def extract_verified(supplier_text: str) -> SupplierFacts:
     return verify_source_facts(supplier_text, await extract(supplier_text))
 
 
-async def generate(
-    facts: SupplierFacts, feedback: list[str] | None = None, *, accept_full_draft: bool = False
-) -> CardDraft:
+async def generate(facts: SupplierFacts, feedback: list[str] | None = None) -> CardDraft:
     facts_with_ids = dict(enumerate(fact_lines(facts), start=1))
     if not facts_with_ids:
         return render_card(facts, CardSelection())
@@ -54,19 +56,6 @@ async def generate(
         prompt += f"\n\nЗамечания критика, учти:\n{issues}"
 
     result = await run_agent(generator_agent, prompt)
-    if accept_full_draft and isinstance(result, str):
-        result = read_strict_json_object(_ensure_json(result))
-    if accept_full_draft and isinstance(result, dict):
-        # CardSelection игнорирует незнакомые поля, поэтому сначала распознаём черновик.
-        response_schema = CardDraft if "title" in result or "description" in result else CardSelection
-        try:
-            result = response_schema.model_validate(result)
-        except ValidationError:
-            raise JsonResponseError("Ответ генератора не соответствует схеме черновика или выбора фактов") from None
-    if accept_full_draft and isinstance(result, CardDraft):
-        title = put_confirmed_model_first(facts, result.title)
-        log.info("generation_full_draft", model_moved=title != result.title)
-        return render_card(facts, CardSelection()).model_copy(update={"title": title})
     if not isinstance(result, CardSelection):
         try:
             result = CardSelection.model_validate_json(_ensure_json(result))
@@ -76,8 +65,20 @@ async def generate(
     return render_card(facts, result)
 
 
-async def critique(facts: SupplierFacts, draft: CardDraft, *, allow_fact_title: bool = False) -> CritiqueReport:
-    issues = draft_issues(facts, draft, allow_fact_title=allow_fact_title)
+async def _generate_draft(facts: SupplierFacts, feedback: list[str] | None) -> ContractCardDraft:
+    prompt = f"Факты о товаре:\n{facts.model_dump_json(indent=2)}"
+    if feedback:
+        prompt += "\n\nЗамечания к предыдущему ответу:\n" + "\n".join(feedback)
+    result = await run_agent(draft_generator_agent, prompt)
+    if isinstance(result, str):
+        result = read_strict_json_object(_ensure_json(result))
+    elif isinstance(result, CardDraft):
+        result = result.model_dump()
+    return ContractCardDraft.model_validate(result)
+
+
+async def critique(facts: SupplierFacts, draft: CardDraft) -> CritiqueReport:
+    issues = draft_issues(facts, draft)
     if issues:
         # Значения из черновика добавляются в замечания в кавычках «…».
         log.info(
@@ -87,6 +88,10 @@ async def critique(facts: SupplierFacts, draft: CardDraft, *, allow_fact_title: 
         )
         return CritiqueReport(verdict="regenerate", issues=issues)
 
+    return await _ask_critic(facts, draft)
+
+
+async def _ask_critic(facts: SupplierFacts, draft: CardDraft) -> CritiqueReport:
     prompt = (
         f"Факты о товаре:\n{facts.model_dump_json(indent=2)}"
         f"\n\nЧерновик карточки для проверки:\n{draft.model_dump_json(indent=2)}"
@@ -120,29 +125,29 @@ async def run_pipeline(
 
     facts = await extract(supplier_text)
     feedback = None
+    draft = None
     for attempt in range(1, max_attempts + 1):
         try:
-            draft = await generate(facts, feedback, accept_full_draft=True)
+            draft = await _generate_draft(facts, feedback)
         except JsonResponseError as error:
-            draft = render_card(facts, CardSelection())
-            report = CritiqueReport(verdict="regenerate", issues=[str(error)])
+            feedback = [str(error)]
+        except ValidationError as error:
+            feedback = [
+                f"{'.'.join(map(str, issue['loc']))}: {issue['msg']}"
+                for issue in error.errors(include_input=False, include_context=False, include_url=False)
+            ]
         else:
-            report = await critique(facts, draft, allow_fact_title=True)
-        if report.verdict == "approve":
-            break
-        feedback = report.issues
+            report = await _ask_critic(facts, draft)
+            if report.verdict == "approve":
+                total = len(facts.characteristics) + len(facts.missing_fields)
+                confidence = len(facts.characteristics) / total if total else 0.0
+                status = "done" if confidence >= settings.card_confidence_threshold else "needs_review"
+                return draft.model_copy(update={"confidence": confidence}), attempt, "approved", status
+            feedback = report.issues
         if attempt < max_attempts:
             log.info("pipeline_regenerate", attempt=attempt, issues_count=len(feedback))
 
-    total = len(facts.characteristics) + len(facts.missing_fields)
-    confidence = len(facts.characteristics) / total if total else 0.0
-    if report.verdict == "regenerate":
-        safe_title = render_card(facts, CardSelection()).title
-        draft = draft.model_copy(update={"title": safe_title})
-    result = ContractCardDraft.model_validate({
-        **draft.model_dump(), "missing_fields": facts.missing_fields, "confidence": confidence,
-    })
-    if report.verdict == "regenerate":
-        return result, attempt, "rejected", "rejected"
-    status = "done" if confidence >= settings.card_confidence_threshold else "needs_review"
-    return result, attempt, "approved", status
+    if draft is None:
+        fallback = render_card(facts, CardSelection())
+        draft = ContractCardDraft(**fallback.model_dump(), confidence=0, missing_fields=facts.missing_fields)
+    return draft, max_attempts, "rejected", "rejected"

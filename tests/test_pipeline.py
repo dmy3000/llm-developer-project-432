@@ -9,7 +9,7 @@ from app.llm import client as llm_client
 from app.schemas import CardDraft, CardSelection, CritiqueReport, SupplierFacts
 from app.schemas.cards import CardDraft as ContractCardDraft
 from app.services import pipeline as steps
-from app.services.card_facts import _is_supported_title, render_card
+from app.services.card_facts import render_card
 
 SOURCE = (
     "Блендер погружной «МиксерПро 800». Мощность — 800 Вт. Питание — 220 В, 50 Гц. "
@@ -68,67 +68,34 @@ def test_extract_verified_preserves_supported_evidence(fake_llm):
     assert facts.evidence["Питание"] == "Питание — 220 В, 50 Гц."
 
 
-@pytest.mark.parametrize("selection", [CardSelection(), CardSelection().model_dump_json()])
-def test_pipeline_approves_on_first_critique(fake_llm, selection):
-    fake_llm["scenario"] += [_facts(), selection, CritiqueReport(verdict="approve")]
-    draft, attempts, verdict, status = asyncio.run(steps.run_pipeline(SOURCE))
-    assert verdict == "approved"
-    assert status == "done"
-    assert attempts == 1
-    assert draft.title == _facts().product_name
-    assert draft.characteristics == _facts().characteristics
+def _full_draft(title="МиксерПро 800 для кухни"):
+    return ContractCardDraft(
+        title=title, description="В турборежиме мощность достигает 800 Вт.",
+        characteristics={"Мощность": "800 Вт, только в турборежиме"},
+        benefits=["Погружной блендер"], seo={"title": title, "keywords": ["блендер"]},
+        sources=[{"chunk_id": "spec-1", "page": 2}], missing_fields=["Цвет"], confidence=0.8,
+    )
 
 
-@pytest.mark.parametrize("title, supported", [
-    ("Погружной блендер «МиксерПро 800»", True),
-    ("Беспроводной погружной блендер «МиксерПро 800»", False),
-])
-def test_supported_title_rephrasing(title, supported):
-    assert _is_supported_title(_facts(), title) is supported
+def _reviewed_draft(prompt):
+    return json.loads(prompt.split("Черновик карточки для проверки:\n", 1)[1])
 
 
-@pytest.mark.parametrize("product_name, title, expected_title", [
-    (_facts().product_name, "МиксерПро 800 — погружной блендер", "МиксерПро 800 — погружной блендер"),
-    (_facts().product_name, "Блендер погружной «МиксерПро 800»", "МиксерПро 800 — блендер погружной"),
-    (_facts().product_name, "Погружной блендер «МиксерПро 800»", "МиксерПро 800 — погружной блендер"),
-    (
-        _facts().product_name,
-        "МиксерПро 800; Мощность: 800 Вт, только в турборежиме",
-        "МиксерПро 800; Мощность: 800 Вт, только в турборежиме",
-    ),
-    (
-        "Блендер «МП 8»",
-        "Блендер «МП 8»; Мощность: 800 Вт, только в турборежиме",
-        "МП 8 — блендер; Мощность: 800 Вт, только в турборежиме",
-    ),
-])
 @pytest.mark.parametrize("as_json", [False, True])
-def test_pipeline_approves_with_full_draft_response(fake_llm, monkeypatch, product_name, title, expected_title, as_json):
-    monkeypatch.setattr(steps.settings, "card_confidence_threshold", 0.6)
-    facts = SupplierFacts(
-        product_name=product_name,
-        characteristics={"Мощность": "800 Вт, только в турборежиме", "Питание": "220 В"},
-    )
-    proposed = ContractCardDraft(
-        title=title,
-        description="Стальной корпус",
-        characteristics={"Мощность": "800 Вт", "Материал корпуса": "сталь"},
-        benefits=["Стальной корпус"],
-    )
-    response = proposed.model_dump_json() if as_json else proposed
-    fake_llm["scenario"] += [facts, response, CritiqueReport(verdict="approve")]
+def test_pipeline_approves_on_first_critique(fake_llm, as_json):
+    facts = _facts()
+    facts.characteristics["Мощность"] = "800 Вт, только в турборежиме"
+    facts.missing_fields = ["Цвет"]
+    proposed = _full_draft()
+    reply = proposed.model_dump_json() if as_json else proposed
+    fake_llm["scenario"] += [facts, reply, CritiqueReport(verdict="approve")]
 
     draft, attempts, verdict, status = asyncio.run(steps.run_pipeline("текст"))
 
     assert (attempts, verdict, status) == (1, "approved", "done")
     assert fake_llm["agents"] == ["Extractor", "Generator", "Critic"]
-    reviewed = json.loads(fake_llm["prompts"][-1].split("Черновик карточки для проверки:\n", 1)[1])
-    assert reviewed["title"] == draft.title == expected_title
-    assert reviewed == draft.model_dump(include=set(reviewed))
-    assert draft.characteristics == facts.characteristics
-    assert "800 Вт, только в турборежиме" in draft.description
-    assert "корпус" not in draft.model_dump_json()
-    assert draft.confidence == 1
+    assert _reviewed_draft(fake_llm["prompts"][2]) == proposed.model_dump()
+    assert draft == proposed and draft.title.startswith("МиксерПро")
 
 
 @pytest.mark.parametrize("title, characteristics", [
@@ -144,16 +111,12 @@ def test_pipeline_approves_with_full_draft_response(fake_llm, monkeypatch, produ
     ("МиксерПро 800; Гарантия: 24 месяца", {"Гарантия": "24 месяца, только для мотора"}),
     ("МиксерПро 800; Мощность: " + "8" * 40, {"Мощность": "8" * 40}),
 ])
-def test_pipeline_rejects_unverified_title_before_llm_critique(fake_llm, title, characteristics):
+def test_strict_critique_rejects_unverified_title_before_llm(fake_llm, title, characteristics):
     facts = SupplierFacts(product_name=_facts().product_name, characteristics=characteristics)
-    bad_draft = CardDraft(title=title, description="")
-    fake_llm["scenario"] += [facts, bad_draft, bad_draft]
-
-    result, attempts, verdict, status = asyncio.run(steps.run_pipeline("текст", max_attempts=2))
-
-    assert (attempts, verdict, status) == (2, "rejected", "rejected")
-    assert fake_llm["agents"] == ["Extractor", "Generator", "Generator"]
-    assert result.title == facts.product_name
+    proposed = render_card(facts, CardSelection()).model_copy(update={"title": title})
+    report = asyncio.run(steps.critique(facts, proposed))
+    assert report.verdict == "regenerate" and report.issues
+    assert fake_llm["calls"]["n"] == 0
 
 
 @pytest.mark.parametrize("invalid", [
@@ -172,9 +135,9 @@ def test_pipeline_rejects_invalid_full_draft_json_before_llm_critique(fake_llm, 
 
 
 def test_pipeline_retries_an_invalid_title_before_llm_critique(fake_llm):
-    title = "МиксерПро 800 — погружной блендер"
+    title = "А" * 60
     fake_llm["scenario"] += [
-        _facts(), CardDraft(title="МиксерПро 900", description="").model_dump_json(),
+        _facts(), CardDraft(title="А" * 61, description="").model_dump_json(),
         ContractCardDraft(title=title, description=""), CritiqueReport(verdict="approve"),
     ]
 
@@ -182,8 +145,29 @@ def test_pipeline_retries_an_invalid_title_before_llm_critique(fake_llm):
 
     assert (attempts, verdict, status) == (2, "approved", "done")
     assert fake_llm["agents"] == ["Extractor", "Generator", "Generator", "Critic"]
-    assert "Заголовок" in fake_llm["prompts"][2]
+    assert "60" in fake_llm["prompts"][2]
     assert result.title == title
+
+
+def test_pipeline_relays_critic_feedback_on_lost_qualification(fake_llm):
+    facts = _facts()
+    facts.characteristics["Мощность"] = "800 Вт, только в турборежиме"
+    corrected = _full_draft()
+    first = corrected.model_copy(update={"description": "Мощность достигает 800 Вт."})
+    issue = "Верни оговорку: только в турборежиме."
+    fake_llm["scenario"] += [
+        facts, first, CritiqueReport(verdict="regenerate", issues=[issue]),
+        corrected, CritiqueReport(verdict="approve"),
+    ]
+
+    result, attempts, verdict, status = asyncio.run(steps.run_pipeline("текст"))
+
+    assert (attempts, verdict, status) == (2, "approved", "done")
+    assert fake_llm["agents"] == ["Extractor", "Generator", "Critic", "Generator", "Critic"]
+    assert _reviewed_draft(fake_llm["prompts"][2]) == first.model_dump()
+    assert issue in fake_llm["prompts"][3]
+    assert _reviewed_draft(fake_llm["prompts"][4]) == corrected.model_dump()
+    assert result.description == corrected.description
 
 
 def test_pipeline_sends_low_confidence_for_review(fake_llm, monkeypatch):
@@ -193,7 +177,8 @@ def test_pipeline_sends_low_confidence_for_review(fake_llm, monkeypatch):
         characteristics={"Мощность": "800 Вт"},
         missing_fields=["Питание", "Гарантия"],
     )
-    fake_llm["scenario"] += [facts, CardSelection(), CritiqueReport(verdict="approve")]
+    proposed = ContractCardDraft(title="Блендер", description="Мощность: 800 Вт", missing_fields=facts.missing_fields)
+    fake_llm["scenario"] += [facts, proposed, CritiqueReport(verdict="approve")]
 
     draft, attempts, verdict, status = asyncio.run(steps.run_pipeline("Блендер. Мощность — 800 Вт."))
 
@@ -486,17 +471,19 @@ def test_title_length_is_checked_in_python(fake_llm, title_length):
 
 
 def test_pipeline_regenerates_until_max_attempts(fake_llm):
-    fake_llm["scenario"] += [
-        _facts(),
-        CardSelection(), CritiqueReport(verdict="regenerate", issues=["Измени порядок фактов"]),
-        CardSelection(), CritiqueReport(verdict="regenerate", issues=["Покажи мощность"]),
-        CardSelection(), CritiqueReport(verdict="regenerate", issues=["Покажи материал ножки"]),
-    ]
-    draft, attempts, verdict, status = asyncio.run(steps.run_pipeline(SOURCE, max_attempts=3))
-    assert verdict == "rejected"
-    assert status == "rejected"
-    assert attempts == 3
-    assert draft is not None
+    fake_llm["scenario"].append(_facts())
+    drafts = [_full_draft(f"МиксерПро 800 — вариант {n}") for n in (1, 2, 3)]
+    issues = ["Укажи оговорку", "Убери выдуманную характеристику", "Уточни описание"]
+    for draft, issue in zip(drafts, issues, strict=True):
+        fake_llm["scenario"].extend([draft, CritiqueReport(verdict="regenerate", issues=[issue])])
+
+    result, attempts, verdict, status = asyncio.run(steps.run_pipeline("текст", max_attempts=3))
+
+    assert (attempts, verdict, status) == (3, "rejected", "rejected")
+    assert result == drafts[-1]
+    assert fake_llm["agents"] == ["Extractor"] + ["Generator", "Critic"] * 3
+    assert [_reviewed_draft(prompt) for prompt in fake_llm["prompts"][2::2]] == [d.model_dump() for d in drafts]
+    assert issues[0] in fake_llm["prompts"][3] and issues[1] in fake_llm["prompts"][5]
 
 
 def test_run_agent_retries_on_429(monkeypatch):

@@ -2,11 +2,13 @@
 
 Для полной карточки JSON Schema добавляется в инструкцию текстового запроса.
 """
+import json
+
 from agents import Agent, AgentOutputSchema, ModelSettings
 
 from app.core.config import settings
 from app.schemas import CritiqueReport, SupplierFacts
-from app.schemas.cards import DocumentWireDraft
+from app.schemas.cards import CardDraft, DocumentWireDraft
 from app.services.json_utils import read_strict_json_object
 
 _MODEL = settings.llm_model
@@ -60,6 +62,18 @@ generator_agent = Agent(
     model=_MODEL,
     model_settings=ModelSettings(max_tokens=160, temperature=0.4),
 )
+
+draft_generator_agent = Agent(
+    name="Generator",
+    instructions=(
+        "Составь полную карточку товара по фактам поставщика. Начни заголовок с модели, если она известна. "
+        "Сохрани оговорки к характеристикам. Учти замечания к предыдущему ответу. "
+        "Верни один JSON-объект по схеме: " + json.dumps(CardDraft.model_json_schema(), ensure_ascii=False)
+    ),
+    model=_MODEL,
+    model_settings=_MODEL_SETTINGS,
+)
+
 
 def critic_prompt() -> str:
     return (

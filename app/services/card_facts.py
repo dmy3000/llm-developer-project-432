@@ -34,7 +34,6 @@ SHORT_FACTS = {
     ),
 }
 BLENDER_NAME = re.compile(r"(?:погружной |стационарный )?блендер", re.IGNORECASE)
-QUOTED_MODEL = re.compile(r'([^«»"]+) (?:«([\w .-]+)»|"([\w .-]+)")')
 BASS_NAME = re.compile(r"(?:[\w-]+ )*бас(?:-гитара)?", re.IGNORECASE)
 BASS_NOUNS = {"бас", "бас-гитара"}
 BASS_MODIFIERS = {"активный", "активная", "пассивный", "пассивная", "мастеровой", "мастеровая"}
@@ -335,66 +334,12 @@ def render_card(facts: SupplierFacts, selection: CardSelection) -> CardDraft:
     )
 
 
-def _blender_title_parts(name: str) -> tuple[str, str] | None:
-    if not (match := QUOTED_MODEL.fullmatch(name)):
-        return None
-    product = match[1].casefold()
-    model = (match[2] or match[3]).strip()
-    reversed_product = " ".join(reversed(product.split()))
-    if model and (BLENDER_NAME.fullmatch(product) or BLENDER_NAME.fullmatch(reversed_product)):
-        return product, model
-    return None
-
-
-def put_confirmed_model_first(facts: SupplierFacts, title: str) -> str:
-    """Перенести модель из подтверждённого названия, сохранив суффикс целиком."""
-    if len(title) > MAX_TITLE_LENGTH or title != title.strip():
-        return title
-    heading, separator, suffix = title.partition("; ")
-    proposed = _blender_title_parts(_normalize(heading))
-    confirmed = _blender_title_parts(_title(facts))
-    if not proposed or not confirmed:
-        return title
-    kind, model = confirmed
-    proposed_kind, proposed_model = proposed
-    if proposed_model.casefold() != model.casefold() or proposed_kind not in (kind, " ".join(reversed(kind.split()))):
-        return title
-    return f"{model} — {proposed_kind}{separator}{suffix}"
-
-
-def _is_supported_title(facts: SupplierFacts, title: str) -> bool:
-    name = _title(facts)
-    names = {name.casefold()}
-    if parts := _blender_title_parts(name):
-        product, model = parts
-        model = model.casefold()
-        reversed_product = " ".join(reversed(product.split()))
-        names.add(model)
-        for kind in (product, reversed_product):
-            names.update(f"{model}{separator}{kind}" for separator in (" — ", " – ", " - ", ", ", " "))
-
-    # Сравниваем характеристику целиком, включая единицу измерения и оговорки.
-    normalized = _normalize(put_confirmed_model_first(facts, title))
-    if normalized.casefold() in names:
-        return True
-    heading, separator, fact = normalized.partition("; ")
-    if heading.casefold() not in names or not separator:
-        return False
-    label, colon, value = fact.partition(": ")
-    return bool(colon) and any(
-        _field_key(label) == _field_key(field) and value == _normalize(confirmed)
-        for field, confirmed in facts.characteristics.items()
-    )
-
-
-def draft_issues(facts: SupplierFacts, draft: CardDraft, *, allow_fact_title: bool = False) -> list[str]:
+def draft_issues(facts: SupplierFacts, draft: CardDraft) -> list[str]:
     issues = []
     title_length = len(draft.title)
     if title_length > MAX_TITLE_LENGTH:
         issues.append(f"Длина заголовка — {title_length} символов, допустимо до {MAX_TITLE_LENGTH}.")
-    elif draft.title != _title(facts) and not (
-        allow_fact_title and draft.title == draft.title.strip() and _is_supported_title(facts, draft.title)
-    ):
+    elif draft.title != _title(facts):
         issues.append("Заголовок расходится с названием, подтверждённым источником.")
 
     known_values: dict[str, set[str]] = {}

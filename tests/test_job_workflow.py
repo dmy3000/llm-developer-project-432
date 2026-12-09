@@ -26,12 +26,19 @@ FACTS = SupplierFacts(product_name="Бас").model_dump_json()
 DRAFT = CardDraft(title="Бас", description="Гриф: сквозной").model_dump_json()
 
 
+POWER_SOURCE = "Блендер. Мощность — 800 Вт, только в турборежиме."
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("supplier_text, expected", [
-    ("текст", {}),
-    ("Блендер. Мощность — 800 Вт, только в турборежиме.", {"Мощность": "800 Вт, только в турборежиме"}),
-])
-async def test_job_reviews_sparse_source_using_only_confirmed_facts(database, monkeypatch, supplier_text, expected):
+@pytest.mark.parametrize("threshold", [0.1, 0.6])
+@pytest.mark.parametrize("supplier_text, field, value", [
+    ("текст", None, None),
+    (POWER_SOURCE, None, None),
+    (POWER_SOURCE, "characteristics", "900 Вт, только в турборежиме"),
+    (POWER_SOURCE, "characteristics", "800 Вт"),
+    (POWER_SOURCE, "description", "800 Вт"),
+], ids=["empty", "supported", "invented-power", "lost-field-condition", "lost-description-condition"])
+async def test_cards_and_jobs_verify_power_claims(database, monkeypatch, threshold, supplier_text, field, value):
     temporal_host = os.getenv("HEXLET_TEST_TEMPORAL_HOST")
     if not temporal_host:
         pytest.skip("Для сквозного теста нужен HEXLET_TEST_TEMPORAL_HOST")
@@ -39,18 +46,25 @@ async def test_job_reviews_sparse_source_using_only_confirmed_facts(database, mo
     apply_migrations(database)
     monkeypatch.setattr(settings, "temporal_host", temporal_host)
     monkeypatch.setattr(settings, "temporal_task_queue", f"test-text-card-{uuid4().hex}")
-    monkeypatch.setattr(settings, "card_confidence_threshold", 0.6)
+    monkeypatch.setattr(settings, "card_confidence_threshold", threshold)
     agents = []
     proposed = SupplierFacts(product_name="Блендер", characteristics={"Мощность": "800 Вт", "Питание": "220 В"})
 
     async def proposed_facts(agent, _prompt, **_kwargs):
         agents.append(agent.name)
+        if agent.name == "Critic":
+            return CritiqueReport(verdict="approve")
         return proposed
 
     async def structured_reply(_prompt, _schema, _deadline):
         agents.append("StructuredGenerator")
         verified = verify_source_facts(supplier_text, proposed)
-        return structured.build_card(verified).model_dump_json()
+        reply = structured.build_card(verified).model_dump()
+        if field == "characteristics":
+            reply[field]["Мощность"] = value
+        elif field == "description":
+            reply[field] = f"Мощность: {value}"
+        return json.dumps(reply, ensure_ascii=False)
 
     monkeypatch.setattr(pipeline, "run_agent", proposed_facts)
     monkeypatch.setattr(structured.llm, "run_structured", structured_reply)
@@ -59,7 +73,25 @@ async def test_job_reviews_sparse_source_using_only_confirmed_facts(database, mo
     handle = None
     try:
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as api:
-            response = await api.post("/jobs", json={"supplier_text": supplier_text})
+            body = {"supplier_text": supplier_text}
+            sync = await api.post("/cards", json=body)
+            if field:
+                assert sync.status_code == 502, sync.text
+                assert "Critic" not in agents
+            else:
+                assert sync.status_code == 200, sync.text
+                card = sync.json()
+                if supplier_text == POWER_SOURCE:
+                    assert card["characteristics"] == {"Мощность": "800 Вт, только в турборежиме"}
+                    assert any("только в турборежиме" in item["quote"] for item in card["sources"])
+                    assert 0.1 <= card["confidence"] < 0.6
+                else:
+                    assert card["characteristics"] == {} and card["sources"] == []
+                    assert card["confidence"] == 0 and card["missing_fields"]
+                    assert agents == ["Extractor"]
+                assert ("Critic" in agents) == (card["confidence"] >= threshold)
+            agents.clear()
+            response = await api.post("/jobs", json=body)
             assert response.status_code == 202, response.text
             job_id = response.json()["id"]
             handle = client.get_workflow_handle(f"card-job-{job_id}")
@@ -70,16 +102,17 @@ async def test_job_reviews_sparse_source_using_only_confirmed_facts(database, mo
                         break
                     await asyncio.sleep(0.1)
 
+            if field:
+                assert state["status"] == "rejected", state
+                assert state["result"] is None
+                assert await asyncio.wait_for(handle.result(), 15) is None
+                assert "Critic" not in agents
+                return
+
             assert state["status"] == "awaiting_approval", state
             card = state["result"]
-            assert card["characteristics"] == expected
-            if expected:
-                assert 0 < card["confidence"] < 0.6
-                assert any("только в турборежиме" in item["quote"] for item in card["sources"])
-                assert agents == ["Extractor", "StructuredGenerator"]
-            else:
-                assert card["confidence"] == 0 and card["sources"] == []
-                assert agents == ["Extractor"]
+            assert card == sync.json()
+            assert ("Critic" in agents) == (card["confidence"] >= threshold)
 
             response = await api.post(f"/workflows/{handle.id}/request-changes")
             assert response.status_code == 200, response.text
