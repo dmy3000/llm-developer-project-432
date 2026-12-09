@@ -19,6 +19,7 @@ from app.schemas.cards import CardDraft as ContractCardDraft
 from app.services.card_facts import (
     draft_issues,
     fact_lines,
+    put_confirmed_model_first,
     render_card,
     verify_source_facts,
 )
@@ -53,7 +54,8 @@ async def generate(
 
     result = await run_agent(generator_agent, prompt)
     if accept_full_draft and isinstance(result, CardDraft):
-        return render_card(facts, CardSelection()).model_copy(update={"title": result.title})
+        title = put_confirmed_model_first(facts, result.title)
+        return render_card(facts, CardSelection()).model_copy(update={"title": title})
     if not isinstance(result, CardSelection):
         try:
             result = CardSelection.model_validate_json(_ensure_json(result))

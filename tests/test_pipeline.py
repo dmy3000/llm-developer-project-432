@@ -77,14 +77,24 @@ def test_pipeline_approves_on_first_critique(fake_llm):
     assert draft.characteristics == _facts().characteristics
 
 
-@pytest.mark.parametrize("title", [
-    "МиксерПро 800 — погружной блендер",
-    "МиксерПро 800; Мощность: 800 Вт, только в турборежиме",
+@pytest.mark.parametrize("product_name, title, expected_title", [
+    (_facts().product_name, "МиксерПро 800 — погружной блендер", "МиксерПро 800 — погружной блендер"),
+    (_facts().product_name, "Блендер погружной «МиксерПро 800»", "МиксерПро 800 — блендер погружной"),
+    (
+        _facts().product_name,
+        "МиксерПро 800; Мощность: 800 Вт, только в турборежиме",
+        "МиксерПро 800; Мощность: 800 Вт, только в турборежиме",
+    ),
+    (
+        "Блендер «МП 8»",
+        "Блендер «МП 8»; Мощность: 800 Вт, только в турборежиме",
+        "МП 8 — блендер; Мощность: 800 Вт, только в турборежиме",
+    ),
 ])
-def test_pipeline_approves_with_full_draft_response(fake_llm, monkeypatch, title):
+def test_pipeline_approves_with_full_draft_response(fake_llm, monkeypatch, product_name, title, expected_title):
     monkeypatch.setattr(steps.settings, "card_confidence_threshold", 0.6)
     facts = SupplierFacts(
-        product_name="Блендер погружной «МиксерПро 800»",
+        product_name=product_name,
         characteristics={"Мощность": "800 Вт, только в турборежиме", "Питание": "220 В"},
     )
     proposed = ContractCardDraft(
@@ -100,7 +110,7 @@ def test_pipeline_approves_with_full_draft_response(fake_llm, monkeypatch, title
     assert (attempts, verdict, status) == (1, "approved", "done")
     assert fake_llm["agents"] == ["Extractor", "Generator", "Critic"]
     reviewed = json.loads(fake_llm["prompts"][-1].split("Черновик карточки для проверки:\n", 1)[1])
-    assert reviewed["title"] == draft.title == proposed.title
+    assert reviewed["title"] == draft.title == expected_title
     assert reviewed == draft.model_dump(include=set(reviewed))
     assert draft.characteristics == facts.characteristics
     assert "800 Вт, только в турборежиме" in draft.description
@@ -110,8 +120,10 @@ def test_pipeline_approves_with_full_draft_response(fake_llm, monkeypatch, title
 
 @pytest.mark.parametrize("title, characteristics", [
     ("МиксерПро 900 — погружной блендер", {"Питание": "220 В"}),
+    ("Блендер погружной «МиксерПро 900»", {"Питание": "220 В"}),
     ("МиксерПро 800; Мощность: 800 Вт", {"Питание": "220 В"}),
     ("МиксерПро 800; Мощность: 800 Вт", {"Мощность": "800 Вт, только в турборежиме"}),
+    ("Блендер погружной «МиксерПро 800»; Мощность: 800 Вт", {"Мощность": "800 Вт, только в турборежиме"}),
     ("МиксерПро 800; Питание: 800 Вт", {"Мощность": "800 Вт", "Питание": "220 В"}),
     ("МиксерПро 800; Гарантия: 24 месяца", {"Гарантия": "24 месяца, только для мотора"}),
     ("МиксерПро 800; Мощность: " + "8" * 40, {"Мощность": "8" * 40}),

@@ -335,18 +335,39 @@ def render_card(facts: SupplierFacts, selection: CardSelection) -> CardDraft:
     )
 
 
+def _blender_title_parts(name: str) -> tuple[str, str] | None:
+    if not (match := QUOTED_MODEL.fullmatch(name)):
+        return None
+    product = match[1].casefold()
+    model = (match[2] or match[3]).strip()
+    reversed_product = " ".join(reversed(product.split()))
+    if model and (BLENDER_NAME.fullmatch(product) or BLENDER_NAME.fullmatch(reversed_product)):
+        return product, model
+    return None
+
+
+def put_confirmed_model_first(facts: SupplierFacts, title: str) -> str:
+    """Перенести модель из подтверждённого названия, сохранив суффикс целиком."""
+    name = _title(facts)
+    heading, separator, suffix = title.partition("; ")
+    if len(title) > MAX_TITLE_LENGTH or title != title.strip() or _normalize(heading).casefold() != name.casefold():
+        return title
+    if parts := _blender_title_parts(name):
+        product, model = parts
+        return f"{model} — {product}{separator}{suffix}"
+    return title
+
+
 def _is_supported_title(facts: SupplierFacts, title: str) -> bool:
-    # Допускаем перестановку явно названной модели и типа блендера.
     name = _title(facts)
     names = {name.casefold()}
-    if match := QUOTED_MODEL.fullmatch(name):
-        product = match[1].casefold()
-        model = (match[2] or match[3]).strip().casefold()
+    if parts := _blender_title_parts(name):
+        product, model = parts
+        model = model.casefold()
         reversed_product = " ".join(reversed(product.split()))
-        if model and (BLENDER_NAME.fullmatch(product) or BLENDER_NAME.fullmatch(reversed_product)):
-            names.add(model)
-            for kind in (product, reversed_product):
-                names.update(f"{model}{separator}{kind}" for separator in (" — ", " – ", " - ", ", ", " "))
+        names.add(model)
+        for kind in (product, reversed_product):
+            names.update(f"{model}{separator}{kind}" for separator in (" — ", " – ", " - ", ", ", " "))
 
     # Сравниваем характеристику целиком, включая единицу измерения и оговорки.
     normalized = _normalize(title)
