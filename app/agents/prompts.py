@@ -6,6 +6,8 @@ from agents import Agent, AgentOutputSchema, ModelSettings
 
 from app.core.config import settings
 from app.schemas import CritiqueReport, SupplierFacts
+from app.schemas.cards import DocumentWireDraft
+from app.services.json_utils import read_strict_json_object
 
 _MODEL = settings.llm_model
 
@@ -115,6 +117,16 @@ document_generator_agent = Agent(
     model=_MODEL,
     model_settings=_MODEL_SETTINGS,
 )
+
+
+class DocumentOutputSchema(AgentOutputSchema):
+    def validate_json(self, json_str: str) -> DocumentWireDraft:
+        # Повторные ключи отклоняются до преобразования ответа в модель.
+        return DocumentWireDraft.model_validate(read_strict_json_object(json_str))
+
+
+document_structured_generator_agent = document_generator_agent.clone(output_type=DocumentOutputSchema(DocumentWireDraft))
+
 
 document_critic_agent = Agent(
     name="DocumentCritic",

@@ -128,6 +128,25 @@ class FragmentReference(SourceReference):
     location: dict[str, int | str]
 
 
+class DocumentWireCitation(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    value: str
+    fragment_id: str
+    quote: str
+
+
+class DocumentWireField(DocumentWireCitation):
+    field: str
+
+
+class DocumentWireDraft(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    title: DocumentWireCitation
+    characteristics: list[DocumentWireField]
+
+
 class DocumentCard(StructuredCard):
     schema_version: Literal[3]
     sources: list[FragmentReference]

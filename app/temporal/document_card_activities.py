@@ -93,13 +93,31 @@ def find_screened_document_card_sources(
     prior = document_cards.CardContext.model_validate_json(prior_json) if prior_json is not None else None
     if prior is not None and (not prior.protected or not {f.id for f in prior.fragments}.issubset(screening.allowed)):
         return None
+    hint, selector = document_cards.split_power_hint(hint)
+    if prior is not None and prior.power_selector is not None:
+        selector = prior.power_selector
+    model_hint = prior.model_hint if prior is not None else None
+    if prior is None and hint:
+        selection = document_cards.power_evidence(document_cards.CardContext(fragments=[], model_hint=hint),
+                                                  document_ids, screening)
+        if selection.selected and selection.selected.model:
+            model_hint = hint
     try:
-        context = document_cards.find_context(document_ids, hint, prior, missing, screening=screening)
+        context = document_cards.find_context(document_ids, hint, prior, missing, screening=screening,
+                                              model_hint=model_hint)
     except embeddings.EmbeddingError as error:
         raise ApplicationError("Поиск по документам недоступен", non_retryable=True) from error
     except document_cards.TargetArticleError as error:
         message = ContactMasker().mask(str(error))[0]
         raise ApplicationError(message, non_retryable=True) from None
+    context = context.model_copy(update={
+        "model_hint": model_hint, "screening_job_id": job_id, "structured_draft": True,
+        "power_selector": selector, "source_claims": {}, "power_review": None,
+    })
+    if model_hint:
+        context = document_cards.restrict_context_to_model(context, document_ids, screening)
+    context = document_cards.prepare_power_claims(context, document_ids, screening)
+    context = document_cards.prepare_table_quantities(context)
     return context.model_dump_json() if context.fragments else None
 
 
@@ -110,6 +128,20 @@ def record_document_security_review(job_id: str, revision: int, attempts: int, r
     if not saved:
         raise ApplicationError("Проверка безопасности не связана с задачей", non_retryable=True)
     log.info("document_security_review", job_id=job_id, reason=reason)
+
+
+@activity.defn
+def check_document_power_sources(job_id: str, document_ids: list[str], context_json: str) -> str | None:
+    context = document_cards.CardContext.model_validate_json(context_json)
+    with connection() as conn:
+        screening = jobs.load_document_screening(conn, job_id)
+    if (screening is None or screening.report.review_reason is not None or not context.protected
+            or not {fragment.id for fragment in context.fragments}.issubset(screening.allowed)):
+        raise ApplicationError("Не подтверждены допущенные источники для проверки мощности", non_retryable=True)
+    issue, fragment_ids = document_cards.power_source_review(context, document_ids, screening)
+    if fragment_ids:
+        log.info("document_power_source_conflict", job_id=job_id, fragment_ids=fragment_ids)
+    return issue or document_cards.table_source_review(context, document_ids, screening)
 
 
 @activity.defn
@@ -124,7 +156,14 @@ async def check_document_card_activity(context_json: str, generation_json: str, 
     generation = document_cards.Generation.model_validate_json(generation_json)
     if generation.proposal is None:
         return document_cards.Verification(issues=generation.issues).model_dump_json()
-    return await _model_activity(document_cards.verify_document_card(context, generation.proposal, document_ids))
+    def load_screening():
+        with connection() as conn:
+            return jobs.load_document_screening(conn, context.screening_job_id)
+
+    screening = await asyncio.to_thread(load_screening) if context.screening_job_id else None
+    if context.screening_job_id and screening is None:
+        raise ApplicationError("Не подтверждены допущенные источники для проверки мощности", non_retryable=True)
+    return await _model_activity(document_cards.verify_document_card(context, generation.proposal, document_ids, screening))
 
 
 @activity.defn

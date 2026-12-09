@@ -1,6 +1,10 @@
+import asyncio
+import contextlib
 import json
+import os
 from dataclasses import replace
 from datetime import timedelta
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -8,12 +12,74 @@ from openai import BadRequestError
 from temporalio.exceptions import ActivityError, ApplicationError, RetryState
 from temporalio.testing import ActivityEnvironment
 
+from app.core.config import settings
+from app.core.migrate import apply_migrations
+from app.main import app
 from app.schemas import CardDraft, CritiqueReport, SupplierFacts
 from app.services import pipeline, structured
 from app.temporal import activities, workflows
+from app.temporal.client import connect
+from app.temporal_worker import main as run_worker
 
 FACTS = SupplierFacts(product_name="Бас").model_dump_json()
 DRAFT = CardDraft(title="Бас", description="Гриф: сквозной").model_dump_json()
+
+
+@pytest.mark.asyncio
+async def test_job_reviews_sparse_source_without_unverified_model_facts(database, monkeypatch):
+    temporal_host = os.getenv("HEXLET_TEST_TEMPORAL_HOST")
+    if not temporal_host:
+        pytest.skip("Для сквозного теста нужен HEXLET_TEST_TEMPORAL_HOST")
+
+    apply_migrations(database)
+    monkeypatch.setattr(settings, "temporal_host", temporal_host)
+    monkeypatch.setattr(settings, "temporal_task_queue", f"test-text-card-{uuid4().hex}")
+    monkeypatch.setattr(settings, "card_confidence_threshold", 0.6)
+    agents = []
+
+    async def proposed_facts(agent, _prompt, **_kwargs):
+        agents.append(agent.name)
+        return SupplierFacts(
+            product_name="Блендер",
+            characteristics={"Мощность": "800 Вт", "Питание": "220 В"},
+        )
+
+    monkeypatch.setattr(pipeline, "run_agent", proposed_facts)
+    client = await connect()
+    worker = asyncio.create_task(run_worker())
+    handle = None
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as api:
+            response = await api.post("/jobs", json={"supplier_text": "текст"})
+            assert response.status_code == 202, response.text
+            job_id = response.json()["id"]
+            handle = client.get_workflow_handle(f"card-job-{job_id}")
+            async with asyncio.timeout(30):
+                while True:
+                    state = (await api.get(f"/jobs/{job_id}")).raise_for_status().json()
+                    if state["status"] in {"awaiting_approval", "done", "approved", "rejected", "failed"}:
+                        break
+                    await asyncio.sleep(0.1)
+
+            assert state["status"] == "awaiting_approval", state
+            card = state["result"]
+            assert card["confidence"] == 0
+            assert card["characteristics"] == {} and card["sources"] == []
+            assert agents == ["Extractor"]
+
+            response = await api.post(f"/workflows/{handle.id}/request-changes")
+            assert response.status_code == 200, response.text
+            await asyncio.wait_for(handle.result(), 15)
+            final = (await api.get(f"/jobs/{job_id}")).raise_for_status().json()
+            assert final["status"] == "rejected" and final["result"] == card
+    finally:
+        try:
+            if handle and (await handle.describe()).status.name == "RUNNING":
+                await handle.terminate(reason="Тест текстовой карточки завершён")
+        finally:
+            worker.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await worker
 
 
 @pytest.fixture

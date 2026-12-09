@@ -5,6 +5,7 @@ import pytest
 
 from app.llm import client as llm_client
 from app.schemas import CardSelection, CritiqueReport, SupplierFacts
+from app.schemas.cards import CardDraft as ContractCardDraft
 from app.services import pipeline as steps
 from app.services.card_facts import render_card
 
@@ -34,22 +35,29 @@ def _facts() -> SupplierFacts:
 def fake_llm(monkeypatch):
     """Подменяем run_agent: сценарий задаётся тестом."""
     calls = {"n": 0}
+    agents = []
     scenario: list = []
 
     async def fake_run(agent, prompt, *, role="main"):
         result = scenario[calls["n"]]
         calls["n"] += 1
+        agents.append(agent.name)
         if isinstance(result, Exception):
             raise result
         return result
 
     monkeypatch.setattr(steps, "run_agent", fake_run)
-    return {"scenario": scenario, "calls": calls}
+    return {"scenario": scenario, "calls": calls, "agents": agents}
 
 
 def test_extract_parses_json_with_markdown_fencing(fake_llm):
     fake_llm["scenario"].append("```json\n" + _facts().model_dump_json() + "\n```")
-    facts = asyncio.run(steps.extract(SOURCE))
+    assert asyncio.run(steps.extract("текст поставщика")) == _facts()
+
+
+def test_extract_verified_preserves_supported_evidence(fake_llm):
+    fake_llm["scenario"].append(_facts())
+    facts = asyncio.run(steps.extract_verified(SOURCE))
     assert facts.product_name.startswith("Блендер")
     assert facts.characteristics == _facts().characteristics
     assert facts.evidence["Мощность"] == "Мощность — 800 Вт."
@@ -66,6 +74,52 @@ def test_pipeline_approves_on_first_critique(fake_llm):
     assert draft.characteristics == _facts().characteristics
 
 
+def test_pipeline_approves_with_full_draft_response(fake_llm, monkeypatch):
+    monkeypatch.setattr(steps.settings, "card_confidence_threshold", 0.6)
+    facts = SupplierFacts(
+        product_name="Блендер погружной «МиксерПро 800»",
+        characteristics={"Мощность": "800 Вт", "Питание": "220 В"},
+    )
+    proposed = ContractCardDraft(
+        title=facts.product_name,
+        description="Мощность: 800 Вт\nПитание: 220 В",
+        characteristics=facts.characteristics,
+    )
+    fake_llm["scenario"] += [facts, proposed, CritiqueReport(verdict="approve")]
+
+    draft, attempts, verdict, status = asyncio.run(steps.run_pipeline("текст"))
+
+    assert (attempts, verdict, status) == (1, "approved", "done")
+    assert fake_llm["agents"] == ["Extractor", "Generator", "Critic"]
+    assert draft.title == facts.product_name and draft.characteristics == facts.characteristics
+    assert draft.confidence == 1
+
+
+def test_pipeline_sends_low_confidence_for_review(fake_llm, monkeypatch):
+    monkeypatch.setattr(steps.settings, "card_confidence_threshold", 0.6)
+    facts = SupplierFacts(
+        product_name="Блендер",
+        characteristics={"Мощность": "800 Вт"},
+        missing_fields=["Питание", "Гарантия"],
+    )
+    fake_llm["scenario"] += [facts, CardSelection(), CritiqueReport(verdict="approve")]
+
+    draft, attempts, verdict, status = asyncio.run(steps.run_pipeline("Блендер. Мощность — 800 Вт."))
+
+    assert (attempts, verdict, status) == (1, "approved", "needs_review")
+    assert draft.confidence == pytest.approx(1 / 3)
+    assert draft.missing_fields == facts.missing_fields
+
+
+def test_extract_verified_discards_model_facts_missing_from_source(fake_llm):
+    fake_llm["scenario"].append(_facts())
+    verified = asyncio.run(steps.extract_verified("текст"))
+
+    assert verified.characteristics == {} and verified.evidence == {}
+    assert set(verified.missing_fields) == set(_facts().characteristics)
+    assert fake_llm["agents"] == ["Extractor"]
+
+
 def test_extraction_rejects_misattributed_and_changed_values(fake_llm):
     proposed = _facts()
     proposed.characteristics.update({
@@ -76,7 +130,7 @@ def test_extraction_rejects_misattributed_and_changed_values(fake_llm):
     proposed.evidence = {"Материал корпуса": "Материал ножки — нержавеющая сталь"}
     fake_llm["scenario"].append(proposed)
 
-    facts = asyncio.run(steps.extract(SOURCE))
+    facts = asyncio.run(steps.extract_verified(SOURCE))
 
     assert set(facts.missing_fields) == {"Материал корпуса", "Мощность", "Срок службы"}
     assert "Материал корпуса" not in facts.evidence
@@ -90,7 +144,7 @@ def test_extraction_preserves_conditions_in_source_values(fake_llm):
     )
     fake_llm["scenario"].append(proposed)
 
-    facts = asyncio.run(steps.extract(
+    facts = asyncio.run(steps.extract_verified(
         "Блендер. Мощность — 800 Вт, только в турборежиме. Гарантия — 24 месяца, только на мотор."
     ))
 
@@ -121,7 +175,7 @@ def test_extraction_leaves_uncertain_fields_unconfirmed(fake_llm, source, label,
         product_name="Блендер", characteristics={label: value},
     ))
 
-    facts = asyncio.run(steps.extract(source))
+    facts = asyncio.run(steps.extract_verified(source))
 
     assert label in facts.missing_fields
     assert label not in facts.characteristics
@@ -133,7 +187,7 @@ def test_extraction_keeps_power_values_with_distinct_modes(fake_llm):
         product_name="Блендер", characteristics={"Мощность": "900 Вт"},
     ))
 
-    facts = asyncio.run(steps.extract(
+    facts = asyncio.run(steps.extract_verified(
         "Блендер. Мощность — 800 Вт в обычном режиме. Мощность в турборежиме — 900 Вт."
     ))
 
@@ -149,7 +203,7 @@ def test_extraction_includes_warranty_scope_from_next_sentence(fake_llm, candida
         product_name="Блендер", characteristics={"Гарантия": candidate},
     ))
 
-    facts = asyncio.run(steps.extract(
+    facts = asyncio.run(steps.extract_verified(
         "Блендер. Гарантия — 24 месяца. Это действует только для мотора."
     ))
 
@@ -164,7 +218,7 @@ def test_bass_facts_are_recovered_when_model_only_finds_power(fake_llm):
         missing_fields=["Количество струн", "Гриф"],
     ))
 
-    facts = asyncio.run(steps.extract(BASS_SOURCE))
+    facts = asyncio.run(steps.extract_verified(BASS_SOURCE))
 
     assert facts.product_name == "Мастеровой активный бас"
     assert facts.characteristics == {
@@ -192,7 +246,7 @@ def test_bass_string_count_from_source(fake_llm, source, evidence):
         missing_fields=["Количество струн"],
     ))
 
-    facts = asyncio.run(steps.extract(source))
+    facts = asyncio.run(steps.extract_verified(source))
 
     assert facts.characteristics == {"Количество струн": "5"}
     assert facts.evidence == {"Количество струн": evidence}
@@ -216,7 +270,7 @@ def test_ambiguous_string_count_is_removed_from_entire_card(fake_llm, source, pr
         characteristics={"Количество струн": "5"},
     ))
 
-    facts = asyncio.run(steps.extract(f"{source} Гриф: сквозной."))
+    facts = asyncio.run(steps.extract_verified(f"{source} Гриф: сквозной."))
     draft = render_card(facts, CardSelection())
 
     assert facts.missing_fields == ["Количество струн"]
@@ -246,7 +300,7 @@ def test_ambiguous_string_count_is_removed_from_entire_card(fake_llm, source, pr
 def test_pickup_type_comes_from_confirmed_source(fake_llm, source, expected):
     fake_llm["scenario"].append(SupplierFacts(product_name="Бас"))
 
-    facts = asyncio.run(steps.extract(source))
+    facts = asyncio.run(steps.extract_verified(source))
 
     value = facts.characteristics.get("Звукосниматели")
     assert (value.casefold() if value else None) == expected
@@ -256,7 +310,7 @@ def test_pickup_type_comes_from_confirmed_source(fake_llm, source, expected):
 def test_blender_heading_and_model_survive_missing_extractor_fields(fake_llm):
     fake_llm["scenario"].append(SupplierFacts(product_name="МиксерПро 800"))
 
-    facts = asyncio.run(steps.extract(
+    facts = asyncio.run(steps.extract_verified(
         "Погружной блендер. Модель — МиксерПро 800. Мощность — 800 Вт. Гарантия — 24 месяца."
     ))
 
@@ -270,7 +324,7 @@ def test_bass_list_with_an_unresolved_qualifier_is_not_asserted(fake_llm):
         product_name="Бас", characteristics={"Количество струн": "5", "Гриф": "сквозной"},
     ))
 
-    facts = asyncio.run(steps.extract("Бас, 5 струн, сквозной гриф, только для версии Pro."))
+    facts = asyncio.run(steps.extract_verified("Бас, 5 струн, сквозной гриф, только для версии Pro."))
 
     assert facts.characteristics == {}
     assert set(facts.missing_fields) == {"Количество струн", "Гриф"}

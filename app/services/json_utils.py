@@ -21,6 +21,18 @@ def _reject_constant(_value: str) -> None:
     raise JsonResponseError("JSON содержит недопустимое числовое значение")
 
 
+def read_strict_json_object(text: str | None) -> dict:
+    if not isinstance(text, str) or not text.strip():
+        raise JsonResponseError("Модель вернула пустой ответ")
+    try:
+        value = json.loads(text, object_pairs_hook=_unique_pairs, parse_constant=_reject_constant)
+    except json.JSONDecodeError:
+        raise JsonResponseError("В ответе должен быть ровно один полный JSON-объект") from None
+    if not isinstance(value, dict):
+        raise JsonResponseError("В ответе должен быть ровно один полный JSON-объект")
+    return value
+
+
 def read_json_object(text: str | None) -> dict:
     if not isinstance(text, str) or not text.strip():
         raise JsonResponseError("Модель вернула пустой ответ")

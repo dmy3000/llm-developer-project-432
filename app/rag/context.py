@@ -2,6 +2,7 @@
 import re
 
 HEADER = re.compile(r"^\[([^\[\]\s]+)\] ", re.MULTILINE)
+LEGACY_HEADER = re.compile(r"^\[([^\[\]\s]+)[ \t]+\|[ \t]+[^\r\n]+\][ \t]*\r?$", re.MULTILINE)
 
 
 def build_context(chunks: list[dict], *, max_chars: int = 6000) -> str:
@@ -31,4 +32,4 @@ def build_context(chunks: list[dict], *, max_chars: int = 6000) -> str:
 
 
 def context_chunk_ids(context: str) -> set[str]:
-    return set(HEADER.findall(context))
+    return set(HEADER.findall(context)).union(LEGACY_HEADER.findall(context))

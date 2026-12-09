@@ -53,7 +53,7 @@ async def _model_activity(call: Awaitable) -> str:
 
 @activity.defn
 async def extract_activity(supplier_text: str) -> str:
-    return await _model_activity(pipeline.extract(supplier_text))
+    return await _model_activity(pipeline.extract_verified(supplier_text))
 
 
 @activity.defn

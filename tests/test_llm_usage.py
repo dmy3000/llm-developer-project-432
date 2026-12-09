@@ -148,7 +148,7 @@ async def test_slow_usage_write_keeps_completed_card_in_http_and_temporal(monkey
     monkeypatch.setattr(usage, "WRITE_TIMEOUT_S", .25)
     monkeypatch.setattr(usage, "_write_rows", writer)
     monkeypatch.setattr(client.Runner, "run", model)
-    monkeypatch.setattr(pipeline, "extract", AsyncMock(return_value=facts))
+    monkeypatch.setattr(pipeline, "extract_verified", AsyncMock(return_value=facts))
     monkeypatch.setattr(pipeline, "critique", AsyncMock(return_value=CritiqueReport(verdict="approve")))
 
     with capture_logs() as logs:

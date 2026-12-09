@@ -28,11 +28,16 @@ log = get_logger(__name__)
 
 
 async def extract(supplier_text: str) -> SupplierFacts:
+    """Разобрать предложенные моделью факты перед сверкой с источником."""
     log.info("step_extract_start")
     result = await run_agent(extractor_agent, supplier_text)
     if not isinstance(result, SupplierFacts):
         result = SupplierFacts.model_validate_json(_ensure_json(result))
-    return verify_source_facts(supplier_text, result)
+    return result
+
+
+async def extract_verified(supplier_text: str) -> SupplierFacts:
+    return verify_source_facts(supplier_text, await extract(supplier_text))
 
 
 async def generate(facts: SupplierFacts, feedback: list[str] | None = None) -> CardDraft:
@@ -85,6 +90,8 @@ async def run_pipeline(
 ) -> tuple[ContractCardDraft, int, str, str]:
     """Полный цикл: extract → (generate → critique → feedback)* → итог.
 
+    Использует результат Extractor по контракту отдельного пайплайна.
+    В рабочих маршрутах факты сверяются с исходным текстом через extract_verified.
     Возвращает (итоговый черновик, число генераций, вердикт, статус).
     """
     if max_attempts < 1:

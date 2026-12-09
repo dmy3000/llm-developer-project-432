@@ -9,13 +9,13 @@ def _chunks(block: Block) -> Iterator[tuple[str, str | None, str | None, dict]]:
     if block.kind == "text":
         for text in text_chunks(block.content):
             yield text, block.article, block.brand, block.location
-    elif block.location or len(block.rows) < 2:
+    elif "row" in block.location or len(block.rows) < 2:
         yield block.content, block.article, block.brand, block.location
     else:
         headers, *rows = block.rows
         for number, row in enumerate(rows, 2):
             text, article, brand = table_row(tuple(headers), tuple(row))
-            yield text, article, brand, {"row": number}
+            yield text, article, brand, {**block.location, "row": number}
 
 
 def chunk_blocks(blocks: list[Block], doc_id: str) -> list[dict]:

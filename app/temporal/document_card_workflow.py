@@ -11,6 +11,7 @@ with workflow.unsafe.imports_passed_through():
     from app.temporal.activities import write_job_status
     from app.temporal.document_card_activities import (
         check_document_card_activity,
+        check_document_power_sources,
         document_card_inputs_ready,
         find_document_card_sources,
         find_screened_document_card_sources,
@@ -142,7 +143,19 @@ class DocumentCardWorkflow:
         feedback: list[str] = []
         failed_checks = 0
         supplemented = False
+        precheck = self._protected and workflow.patched("document-power-precheck-v1")
+        check_sources = precheck
         while True:
+            if check_sources:
+                conflict = await workflow.execute_activity(
+                    check_document_power_sources, args=[self._job_id, document_ids, context_json],
+                    start_to_close_timeout=STATUS_TIMEOUT, retry_policy=ACTIVITY_RETRY,
+                )
+                if conflict is not None:
+                    self._review_status = "needs_review"
+                    await self._write_status("needs_review", conflict)
+                    return
+                check_sources = False
             self._attempt += 1
             await self._write_status("generating")
             generation = await self._model_stage(generate_document_card_activity, context_json, feedback)
@@ -158,7 +171,9 @@ class DocumentCardWorkflow:
             if card is None:
                 failed_checks += 1
                 feedback = [issue[:500] for issue in result["issues"][:4]] or ["Карточка не прошла проверку"]
-                if failed_checks == 2:
+                if failed_checks == 2 or (
+                    result.get("source_conflict") and workflow.patched("document-card-source-conflict-v1")
+                ):
                     self._review_status = "needs_review"
                     await self._write_status("needs_review", "\n".join(feedback))
                     return
@@ -172,6 +187,7 @@ class DocumentCardWorkflow:
                     return
                 if extended != context_json:
                     context_json = extended
+                    check_sources = precheck
                     feedback = ["Проверь добавленные источники по полям: " + ", ".join(card["missing_fields"])]
                     continue
             self._draft = json.dumps(card, ensure_ascii=False)

@@ -90,7 +90,9 @@ def test_text_evidence_uses_the_quoted_table_header():
     content = "модель: 1.7; материал: сталь/пластик"
     quote = "материал: сталь/пластик"
     location = {"sheet": "Спецификация", "row": 2}
-    assert eval_cards.table_support("Материал", "сталь/пластик", quote, content, location) is None
+    assert eval_cards.table_support("Материал", "сталь/пластик", quote, content, location) is True
+    assert eval_cards.table_support("Материал", "материал", quote, content, location) is False
+    assert eval_cards.table_support("Материал", "сталь", quote, content, location) is False
     assert eval_cards.table_support("Материал ножки", "сталь/пластик", quote, content, location) is False
 
 

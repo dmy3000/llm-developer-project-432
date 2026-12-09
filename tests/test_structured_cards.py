@@ -11,6 +11,7 @@ from app.routers import cards
 from app.schemas import CritiqueReport, StructuredCard, SupplierFacts
 from app.schemas.cards import read_card_result
 from app.services import pipeline
+from app.services.card_facts import verify_source_facts
 from app.services.json_utils import JsonResponseError, read_json_object
 from app.services.structured import build_card
 
@@ -27,6 +28,10 @@ SPARSE = {
     "missing_fields": ["Гриф", "Звукосниматели", "Активный предусилитель", "Питание"],
     "confidence": 0.2,
 }
+BASS = (
+    "Мастеровой активный бас, 5 струн, сквозной гриф. Звукосниматели пассивные. "
+    "Активный предусилитель — копия Darkglass Tone Capsule. Питание — две батарейки типа «Крона»."
+)
 
 
 @pytest.fixture
@@ -62,10 +67,61 @@ def test_sparse_public_card_includes_evidence_missing_fields_and_low_confidence(
     assert result.json() == SPARSE
 
 
+@pytest.mark.parametrize("corrupt_quote", [False, True])
+def test_public_card_restores_omitted_confirmed_power_supply(api, corrupt_quote):
+    http, replies, calls = api
+    canonical = build_card(verify_source_facts(BASS, SupplierFacts(product_name=TITLE)))
+    draft = canonical.model_dump()
+    draft["characteristics"].pop("Питание")
+    if corrupt_quote:
+        draft["sources"][0]["quote"] = "сквозной гриф."
+    replies.extend([json.dumps(draft)] * 3)
+
+    result = http.post("/cards", json={"supplier_text": BASS})
+
+    assert len(calls) == 1
+    if corrupt_quote:
+        assert result.status_code == 502
+    else:
+        assert result.status_code == 200 and result.json() == canonical.model_dump()
+
+
+def test_public_card_does_not_return_last_draft_after_critic_exhaustion(api, monkeypatch):
+    http, replies, calls = api
+    canonical = build_card(verify_source_facts(BASS, SupplierFacts(product_name=TITLE)))
+    replies.extend([canonical.model_dump_json()] * 3)
+    reviews = []
+
+    async def critique(_facts, draft):
+        reviews.append(draft)
+        return CritiqueReport(verdict="regenerate", issues=["Нужна переделка"])
+
+    monkeypatch.setattr(pipeline, "critique", critique)
+    result = http.post("/cards", json={"supplier_text": BASS})
+
+    assert len(calls) == len(reviews) == 3
+    assert result.status_code == 502 and "критик" in result.json()["detail"].casefold()
+
+
+def test_public_card_recovers_copy_typo_and_order_of_confirmed_citations(api):
+    http, replies, calls = api
+    canonical = build_card(verify_source_facts(BASS, SupplierFacts(product_name=TITLE)))
+    draft = canonical.model_dump()
+    draft["description"] = draft["description"].replace("Гриф: сквозной", "Gриф: сквозной")
+    draft["sources"].reverse()
+    replies.append(json.dumps(draft))
+
+    result = http.post("/cards", json={"supplier_text": BASS})
+
+    assert result.status_code == 200 and result.json() == canonical.model_dump()
+    assert len(calls) == 1
+
+
 @pytest.mark.parametrize("changes", [
     {"characteristics": {"Количество струн": "6"}},
     {"seo": {"title": TITLE, "description": "Сделано из красного дерева"}},
     {"sources": [{"field": "Количество струн", "quote": "6 струн"}]},
+    {"description": "Gриф: клён"},
     {"confidence": 1.0},
 ])
 def test_public_card_rejects_source_claim_added_by_model(api, changes):
@@ -215,13 +271,24 @@ def test_invalid_answers_exhaust_the_budget_without_success(api, responses, mess
     assert len(calls) == len(responses)
 
 
-def test_nonempty_source_without_confirmed_facts_returns_a_safe_card(api):
+def test_nonempty_source_without_confirmed_facts_returns_a_safe_card(api, monkeypatch):
     http, _, calls = api
-    response = http.post("/cards", json={"supplier_text": "Товар."})
+    agents = []
+
+    async def proposed_facts(agent, _prompt, **_kwargs):
+        agents.append(agent.name)
+        return SupplierFacts(
+            product_name="Блендер",
+            characteristics={"Мощность": "800 Вт", "Питание": "220 В"},
+        )
+
+    monkeypatch.setattr(pipeline, "run_agent", proposed_facts)
+    response = http.post("/cards", json={"supplier_text": "текст"})
     assert response.status_code == 200
     card = response.json()
     assert card["confidence"] == 0 and card["missing_fields"]
     assert card["characteristics"] == {} and card["sources"] == []
+    assert agents == ["Extractor"]
     assert not calls
 
 

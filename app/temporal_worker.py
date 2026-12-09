@@ -21,6 +21,7 @@ from app.temporal.document_activities import (
 )
 from app.temporal.document_card_activities import (
     check_document_card_activity,
+    check_document_power_sources,
     document_card_inputs_ready,
     find_document_card_sources,
     find_screened_document_card_sources,
@@ -53,7 +54,7 @@ async def main():
                     extract_activity, generate_activity, generate_structured_activity, critique_activity,
                     write_job_status, process_document_activity, fail_document_activity, index_document_activity,
                     document_card_inputs_ready, index_document_card_inputs, find_document_card_sources,
-                    generate_document_card_activity, check_document_card_activity,
+                    check_document_power_sources, generate_document_card_activity, check_document_card_activity,
                     persist_document_card_decision,
                     screen_document_card_inputs, find_screened_document_card_sources, record_document_security_review,
                 ],

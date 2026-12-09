@@ -134,13 +134,55 @@ def _check_proposal(data: dict, canonical: StructuredCard) -> None:
         raise CardFactsError("Текст карточки или SEO содержит неподтверждённое утверждение")
 
 
+def _restore_copy_typo(text: str, canonical: StructuredCard) -> str:
+    lines = text.splitlines(keepends=True)
+    for index, line in enumerate(lines):
+        label, separator, value = line.rstrip("\r\n").partition(": ")
+        if (not separator or canonical.characteristics.get(label) == value
+                or not re.search(r"[A-Za-z]", label) or not re.search(r"[А-Яа-яЁё]", label)):
+            continue
+        matches = []
+        for field, confirmed in canonical.characteristics.items():
+            if confirmed != value or len(field) != len(label):
+                continue
+            changed = [actual + expected for actual, expected in zip(label, field, strict=True) if actual != expected]
+            if len(changed) == 1 and re.fullmatch(r"[A-Za-z][А-Яа-яЁё]", changed[0]):
+                matches.append(field)
+        if len(matches) == 1:
+            lines[index] = matches[0] + line[len(label):]
+    return "".join(lines)
+
+
 def _validate_proposal(data: dict, canonical: StructuredCard) -> StructuredCard:
+    data = dict(data)
+    if isinstance(data.get("description"), str):
+        data["description"] = _restore_copy_typo(data["description"], canonical)
+    if isinstance(data.get("benefits"), list):
+        data["benefits"] = [_restore_copy_typo(value, canonical) if isinstance(value, str) else value
+                            for value in data["benefits"]]
+    seo = data.get("seo")
+    if isinstance(seo, dict) and isinstance(seo.get("description"), str):
+        data["seo"] = {**seo, "description": _restore_copy_typo(seo["description"], canonical)}
     _check_proposal(data, canonical)
+    characteristics = data.get("characteristics")
+    if isinstance(characteristics, dict):
+        omitted = {field: value for field, value in canonical.characteristics.items() if field not in characteristics}
+        if omitted:
+            data["characteristics"] = {**characteristics, **omitted}
+            sources = data.get("sources")
+            if isinstance(sources, list):
+                supplied = {source.get("field") for source in sources
+                            if isinstance(source, dict) and isinstance(source.get("field"), str)}
+                absent = omitted.keys() - supplied
+                data["sources"] = [*sources, *(source.model_dump() for source in canonical.sources
+                                               if source.field in absent)]
     card = StructuredCard.model_validate(data)
-    confirmed_fields = {"characteristics", "sources", "missing_fields", "confidence"}
-    if card.model_dump(include=confirmed_fields) != canonical.model_dump(include=confirmed_fields):
+    confirmed_fields = {"characteristics", "missing_fields", "confidence"}
+    if (card.model_dump(include=confirmed_fields) != canonical.model_dump(include=confirmed_fields)
+            or {source.field: source.quote for source in card.sources}
+            != {source.field: source.quote for source in canonical.sources}):
         raise CardFactsError("Модель изменила данные карточки, подтверждённые приложением")
-    return card
+    return card.model_copy(update={"sources": canonical.sources})
 
 
 async def generate_structured(
@@ -217,7 +259,7 @@ async def generate_structured(
 
 
 async def run_structured_pipeline(supplier_text: str) -> StructuredCard:
-    facts = await pipeline.extract(supplier_text)
+    facts = await pipeline.extract_verified(supplier_text)
     feedback = None
     for _ in range(3):
         draft = await generate_structured(facts, feedback)
@@ -227,4 +269,4 @@ async def run_structured_pipeline(supplier_text: str) -> StructuredCard:
         if report.verdict == "approve":
             return draft
         feedback = report.issues
-    return draft
+    raise CardFactsError("Критик отклонил карточку после трёх попыток")

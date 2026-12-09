@@ -21,6 +21,8 @@ _FILTER = sql.SQL("""
       AND (%(fragment_ids)s::text[] IS NULL OR f.document_id || ':' || f.ordinal = ANY(%(fragment_ids)s))
       AND (%(article)s::text IS NULL OR upper(f.article) = upper(%(article)s))
       AND (%(brand)s::text IS NULL OR upper(f.brand) = upper(%(brand)s))
+      AND (%(section)s::text IS NULL OR f.section = %(section)s)
+      AND (%(page)s::integer IS NULL OR f.page = %(page)s)
 """)
 _SEMANTIC = sql.SQL("""
     SELECT document_id, ordinal, 1 - distance AS score, false AS exact_article
@@ -101,6 +103,8 @@ class Filters:
     document_ids: tuple[str, ...] | None = None
     fragment_ids: tuple[str, ...] | None = None
     semantic_threshold: float | None = None
+    section: str | None = None
+    page: int | None = None
 
 
 def vector_parameter(values: list[float]) -> str:
@@ -179,6 +183,7 @@ def write_batch(
 def _params(filters: Filters, limit: int) -> dict:
     return {
         "document_id": filters.document_id, "brand": filters.brand, "article": filters.article,
+        "section": filters.section, "page": filters.page,
         "document_ids": list(filters.document_ids) if filters.document_ids is not None else None,
         "fragment_ids": list(filters.fragment_ids) if filters.fragment_ids is not None else None,
         "limit": limit, "candidate_limit": min(max(limit * 4, 20), 200),
@@ -189,7 +194,8 @@ def _params(filters: Filters, limit: int) -> dict:
 
 
 def _needs_exact_search(conn: Connection, model: str, filters: Filters) -> bool:
-    if filters.document_ids is not None or any((filters.document_id, filters.brand, filters.article)):
+    if filters.document_ids is not None or any((filters.document_id, filters.brand, filters.article,
+                                                filters.section, filters.page)):
         return True
     return conn.execute(
         "SELECT EXISTS (SELECT 1 FROM document_fragments WHERE embedding_model <> %s)",
@@ -236,6 +242,17 @@ def screening_fragments(conn: Connection, document_ids: list[str], limit: int) -
             (document_ids, limit),
         ).fetchall()
     return [SearchHit.model_validate(row) for row in rows]
+
+
+def scoped_power_fragments(conn: Connection, filters: Filters) -> list[SearchHit]:
+    query = sql.SQL("""
+        SELECT f.document_id || ':' || f.ordinal AS id, f.document_id, d.filename, f.ordinal,
+               f.content, 0.0::float8 AS score, f.page, f.page_kind, f.section, f.location, f.article, f.brand
+        {filters}
+          AND f.search_vector @@ to_tsquery('russian', 'мощность | модель | артикул | sku | model')
+        ORDER BY f.document_id, f.ordinal
+    """).format(filters=_FILTER)
+    return _search(conn, query, _params(filters, 0))
 
 
 def _search(conn: Connection, query: sql.Composable, params: dict) -> list[SearchHit]:

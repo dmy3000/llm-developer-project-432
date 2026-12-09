@@ -1,8 +1,10 @@
 """Проверки опубликованных импортов и записей в контрактную схему."""
 import json
+from io import BytesIO
 from pathlib import Path
 
 import pytest
+from docx import Document
 from psycopg.errors import CheckViolation
 from pydantic import ValidationError
 
@@ -10,6 +12,7 @@ from app import guardrails
 from app.core.db import connection
 from app.core.migrate import apply_migrations
 from app.guardrails.pii import mask_pii
+from app.parsers.chunker import chunk_blocks
 from app.parsers.docx import parse_docx
 from app.parsers.normalizer import clean_text
 from app.parsers.pdf import PdfNoTextLayer, parse_pdf
@@ -26,16 +29,38 @@ DATA = Path(__file__).resolve().parents[1] / "data"
 def test_contract_parsers_return_source_rows_and_diagnose_scan():
     blender = (DATA / "blender_kp.docx").read_bytes()
     blocks = parse_docx(blender)
-    assert any(block.kind == "table" and len(block.rows) >= 2 for block in blocks)
+    tables = [block for block in blocks if block.kind == "table"]
+    assert len(tables) == 1 and len(tables[0].rows) == 4
     assert any(block.kind == "table" for block in parse_xlsx((DATA / "kettle_spec.xlsx").read_bytes()))
     assert all(block.page >= 1 for block in parse_pdf((DATA / "blender_passport.pdf").read_bytes()))
     assert clean_text("мощ-\nность") == "мощность"
     items = parse_to_chunks(blender, "docx", "blender")
+    assert chunk_blocks(blocks, "blender") == items
     assert any(item["metadata"].get("articul") == "BLD-800" and item["metadata"]["location"]["row"] == 3
                for item in items)
     assert all(item["metadata"]["doc_id"] == "blender" for item in items)
     with pytest.raises(PdfNoTextLayer):
         parse_pdf((DATA / "boiler_scan.pdf").read_bytes())
+
+
+def test_docx_table_chunks_keep_source_row_numbers_across_blank_rows():
+    document = Document()
+    table = document.add_table(rows=4, cols=2)
+    for row_number, values in ((0, ("Артикул", "Цена")), (1, ("A", "1000")), (3, ("B", "2000"))):
+        for cell, value in zip(table.rows[row_number].cells, values, strict=True):
+            cell.text = value
+    document.add_table(rows=1, cols=1).cell(0, 0).text = "Примечание"
+    data = BytesIO()
+    document.save(data)
+
+    blocks = parse_docx(data.getvalue())
+    assert len(blocks) == 2
+    chunks = chunk_blocks(blocks, "supplier")
+    assert [(item["text"], item["metadata"].get("articul"), item["metadata"]["location"]) for item in chunks] == [
+        ("Артикул: A; Цена: 1000", "A", {"table": 1, "row": 2}),
+        ("Артикул: B; Цена: 2000", "B", {"table": 1, "row": 4}),
+        ("Примечание", None, {"table": 2, "row": 1}),
+    ]
 
 
 def test_contract_insert_uses_existing_storage_and_768_search(database, monkeypatch):
@@ -90,8 +115,9 @@ def test_contract_insert_uses_existing_storage_and_768_search(database, monkeypa
 
 
 def test_context_uses_whole_headers_and_tracks_only_included_chunks():
-    chunk = {"chunk_id": "one", "text": "Мощность 800 Вт\n[quote] пример", "filename": "лист",
+    chunk = {"chunk_id": "one", "text": "Мощность 800 Вт\n[quote] пример\n[table | паспорт]", "filename": "лист",
              "metadata": {"doc_id": "spec", "page": 2, "section": "Мощность"}}
+    assert context_chunk_ids(build_context([chunk])) == {"one"}
     context = build_context([chunk, {**chunk, "chunk_id": "two"}], max_chars=64)
     assert context.startswith("[one] лист") and len(context) <= 64
     assert context_chunk_ids(context) == {"one"}
@@ -144,27 +170,54 @@ async def test_contract_classifier_failure_excludes_flagged_fragment(monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_contract_rag_rejects_references_outside_prompt_and_routes_low_confidence(monkeypatch):
+@pytest.mark.parametrize("header", [
+    "[source-1] лист | стр. 1", "[source-1 | лист | стр. 1]", "[source-1 | лист]", "[source-1 | лист [1].pdf]",
+])
+async def test_contract_rag_rejects_references_outside_prompt_and_routes_low_confidence(monkeypatch, header):
     report = guardrails.GuardReport()
     attempts = []
+    source_ids = iter(("outside", "outside", "outside", "source-1", "outside", "source-1"))
 
     async def retrieve(_query, _ids):
-        return "[source-1] лист | стр. 1\n  Мощность 800 Вт", report
+        return f"{header}\n  Мощность 800 Вт", report
 
     async def run(agent, _prompt):
         attempts.append(agent.name)
         if agent.name == "Critic":
             return '{"verdict":"approve"}'
-        chunk_id = "other" if len(attempts) == 1 else "source-1"
+        chunk_id = next(source_ids)
         return json.dumps({"title": "Блендер", "description": "Мощность 800 Вт", "confidence": 0.3,
                            "sources": [{"chunk_id": chunk_id}]})
 
     monkeypatch.setattr(rag_pipeline, "retrieve_context_async", retrieve)
     monkeypatch.setattr(rag_pipeline, "run_agent", run)
     with pytest.raises(rag_pipeline.SourceValidationError):
-        await rag_pipeline.run_rag_pipeline("Блендер", max_attempts=1)
+        await rag_pipeline.run_rag_pipeline("Блендер")
+    assert attempts == ["Generator"] * 3
+    attempts.clear()
+    card, count, verdict, status, _ = await rag_pipeline.run_rag_pipeline("Блендер")
+    assert card.sources[0].chunk_id == "source-1"
+    assert (count, verdict, status) == (1, "approved", "needs_review")
+    assert attempts == ["Generator", "Critic"]
     attempts.clear()
     card, count, verdict, status, actual_report = await rag_pipeline.run_rag_pipeline("Блендер")
     assert card.sources[0].chunk_id == "source-1"
     assert (count, verdict, status) == (2, "approved", "needs_review")
     assert attempts == ["Generator", "Generator", "Critic"] and actual_report is report
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("needs_review", [False, True])
+async def test_contract_rag_skips_model_when_no_context_or_human_review_needed(monkeypatch, needs_review):
+    monkeypatch.setattr(guardrails.settings, "suspicious_chunk_limit", 0)
+    report = guardrails.GuardReport(suspicious_chunks=["excluded"] if needs_review else [])
+
+    async def retrieve(_query, _ids):
+        return ("[source-1] лист\n  Мощность 800 Вт" if needs_review else ""), report
+
+    async def run(_agent, _prompt):
+        pytest.fail("Модель вызвана без разрешённого контекста")
+
+    monkeypatch.setattr(rag_pipeline, "retrieve_context_async", retrieve)
+    monkeypatch.setattr(rag_pipeline, "run_agent", run)
+    assert await rag_pipeline.run_rag_pipeline("Блендер") == (None, 0, "rejected", "needs_review", report)
