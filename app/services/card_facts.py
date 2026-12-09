@@ -34,6 +34,7 @@ SHORT_FACTS = {
     ),
 }
 BLENDER_NAME = re.compile(r"(?:погружной |стационарный )?блендер", re.IGNORECASE)
+QUOTED_MODEL = re.compile(r'([^«»"]+) (?:«([\w .-]+)»|"([\w .-]+)")')
 BASS_NAME = re.compile(r"(?:[\w-]+ )*бас(?:-гитара)?", re.IGNORECASE)
 BASS_NOUNS = {"бас", "бас-гитара"}
 BASS_MODIFIERS = {"активный", "активная", "пассивный", "пассивная", "мастеровой", "мастеровая"}
@@ -334,12 +335,41 @@ def render_card(facts: SupplierFacts, selection: CardSelection) -> CardDraft:
     )
 
 
-def draft_issues(facts: SupplierFacts, draft: CardDraft) -> list[str]:
+def _is_supported_title(facts: SupplierFacts, title: str) -> bool:
+    # Допускаем перестановку явно названной модели и типа блендера.
+    name = _title(facts)
+    names = {name.casefold()}
+    if match := QUOTED_MODEL.fullmatch(name):
+        product = match[1].casefold()
+        model = (match[2] or match[3]).strip().casefold()
+        reversed_product = " ".join(reversed(product.split()))
+        if model and (BLENDER_NAME.fullmatch(product) or BLENDER_NAME.fullmatch(reversed_product)):
+            names.add(model)
+            for kind in (product, reversed_product):
+                names.update(f"{model}{separator}{kind}" for separator in (" — ", " – ", " - ", ", ", " "))
+
+    # Сравниваем характеристику целиком, включая единицу измерения и оговорки.
+    normalized = _normalize(title)
+    if normalized.casefold() in names:
+        return True
+    heading, separator, fact = normalized.partition("; ")
+    if heading.casefold() not in names or not separator:
+        return False
+    label, colon, value = fact.partition(": ")
+    return bool(colon) and any(
+        _field_key(label) == _field_key(field) and value == _normalize(confirmed)
+        for field, confirmed in facts.characteristics.items()
+    )
+
+
+def draft_issues(facts: SupplierFacts, draft: CardDraft, *, allow_fact_title: bool = False) -> list[str]:
     issues = []
     title_length = len(draft.title)
     if title_length > MAX_TITLE_LENGTH:
         issues.append(f"Длина заголовка — {title_length} символов, допустимо до {MAX_TITLE_LENGTH}.")
-    elif draft.title != _title(facts):
+    elif draft.title != _title(facts) and not (
+        allow_fact_title and draft.title == draft.title.strip() and _is_supported_title(facts, draft.title)
+    ):
         issues.append("Заголовок расходится с названием, подтверждённым источником.")
 
     known_values: dict[str, set[str]] = {}

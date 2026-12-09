@@ -15,7 +15,6 @@ from app.core.config import settings
 from app.core.logging import get_logger
 from app.llm.client import run_agent
 from app.schemas import CardDraft, CardSelection, CritiqueReport, SupplierFacts
-from app.schemas.cards import MAX_TITLE_LENGTH
 from app.schemas.cards import CardDraft as ContractCardDraft
 from app.services.card_facts import (
     draft_issues,
@@ -40,7 +39,9 @@ async def extract_verified(supplier_text: str) -> SupplierFacts:
     return verify_source_facts(supplier_text, await extract(supplier_text))
 
 
-async def generate(facts: SupplierFacts, feedback: list[str] | None = None) -> CardDraft:
+async def generate(
+    facts: SupplierFacts, feedback: list[str] | None = None, *, accept_full_draft: bool = False
+) -> CardDraft:
     facts_with_ids = dict(enumerate(fact_lines(facts), start=1))
     if not facts_with_ids:
         return render_card(facts, CardSelection())
@@ -51,6 +52,8 @@ async def generate(facts: SupplierFacts, feedback: list[str] | None = None) -> C
         prompt += f"\n\nЗамечания критика, учти:\n{issues}"
 
     result = await run_agent(generator_agent, prompt)
+    if accept_full_draft and isinstance(result, CardDraft):
+        return render_card(facts, CardSelection()).model_copy(update={"title": result.title})
     if not isinstance(result, CardSelection):
         try:
             result = CardSelection.model_validate_json(_ensure_json(result))
@@ -60,8 +63,8 @@ async def generate(facts: SupplierFacts, feedback: list[str] | None = None) -> C
     return render_card(facts, result)
 
 
-async def critique(facts: SupplierFacts, draft: CardDraft) -> CritiqueReport:
-    issues = draft_issues(facts, draft)
+async def critique(facts: SupplierFacts, draft: CardDraft, *, allow_fact_title: bool = False) -> CritiqueReport:
+    issues = draft_issues(facts, draft, allow_fact_title=allow_fact_title)
     if issues:
         log.info("critique_rule_rejected", issues_count=len(issues))
         return CritiqueReport(verdict="regenerate", issues=issues)
@@ -100,8 +103,8 @@ async def run_pipeline(
     facts = await extract(supplier_text)
     feedback = None
     for attempt in range(1, max_attempts + 1):
-        draft = await generate(facts, feedback)
-        report = await critique(facts, draft)
+        draft = await generate(facts, feedback, accept_full_draft=True)
+        report = await critique(facts, draft, allow_fact_title=True)
         if report.verdict == "approve":
             break
         feedback = report.issues
@@ -110,8 +113,12 @@ async def run_pipeline(
 
     total = len(facts.characteristics) + len(facts.missing_fields)
     confidence = len(facts.characteristics) / total if total else 0.0
-    result = ContractCardDraft.model_validate({**draft.model_dump(), "title": draft.title[:MAX_TITLE_LENGTH],
-                                               "missing_fields": facts.missing_fields, "confidence": confidence})
+    if report.verdict == "regenerate":
+        safe_title = render_card(facts, CardSelection()).title
+        draft = draft.model_copy(update={"title": safe_title})
+    result = ContractCardDraft.model_validate({
+        **draft.model_dump(), "missing_fields": facts.missing_fields, "confidence": confidence,
+    })
     if report.verdict == "regenerate":
         return result, attempt, "rejected", "rejected"
     status = "done" if confidence >= settings.card_confidence_threshold else "needs_review"

@@ -292,6 +292,20 @@ def test_nonempty_source_without_confirmed_facts_returns_a_safe_card(api, monkey
     assert not calls
 
 
+def test_public_card_keeps_power_qualification(api):
+    http, replies, _ = api
+    source = "Блендер. Мощность — 800 Вт, только в турборежиме."
+    canonical = build_card(verify_source_facts(source, SupplierFacts(product_name="Блендер")))
+    replies.append(canonical.model_dump_json())
+
+    response = http.post("/cards", json={"supplier_text": source})
+
+    assert response.status_code == 200
+    card = response.json()
+    assert card["characteristics"] == {"Мощность": "800 Вт, только в турборежиме"}
+    assert any("только в турборежиме" in item["quote"] for item in card["sources"])
+
+
 def test_blender_confidence_uses_fixed_profile_and_only_evidenced_values():
     card = build_card(SupplierFacts(
         product_name="Погружной блендер",

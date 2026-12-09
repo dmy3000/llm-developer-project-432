@@ -17,6 +17,7 @@ from app.core.migrate import apply_migrations
 from app.main import app
 from app.schemas import CardDraft, CritiqueReport, SupplierFacts
 from app.services import pipeline, structured
+from app.services.card_facts import verify_source_facts
 from app.temporal import activities, workflows
 from app.temporal.client import connect
 from app.temporal_worker import main as run_worker
@@ -26,7 +27,11 @@ DRAFT = CardDraft(title="Бас", description="Гриф: сквозной").mode
 
 
 @pytest.mark.asyncio
-async def test_job_reviews_sparse_source_without_unverified_model_facts(database, monkeypatch):
+@pytest.mark.parametrize("supplier_text, expected", [
+    ("текст", {}),
+    ("Блендер. Мощность — 800 Вт, только в турборежиме.", {"Мощность": "800 Вт, только в турборежиме"}),
+])
+async def test_job_reviews_sparse_source_using_only_confirmed_facts(database, monkeypatch, supplier_text, expected):
     temporal_host = os.getenv("HEXLET_TEST_TEMPORAL_HOST")
     if not temporal_host:
         pytest.skip("Для сквозного теста нужен HEXLET_TEST_TEMPORAL_HOST")
@@ -36,21 +41,25 @@ async def test_job_reviews_sparse_source_without_unverified_model_facts(database
     monkeypatch.setattr(settings, "temporal_task_queue", f"test-text-card-{uuid4().hex}")
     monkeypatch.setattr(settings, "card_confidence_threshold", 0.6)
     agents = []
+    proposed = SupplierFacts(product_name="Блендер", characteristics={"Мощность": "800 Вт", "Питание": "220 В"})
 
     async def proposed_facts(agent, _prompt, **_kwargs):
         agents.append(agent.name)
-        return SupplierFacts(
-            product_name="Блендер",
-            characteristics={"Мощность": "800 Вт", "Питание": "220 В"},
-        )
+        return proposed
+
+    async def structured_reply(_prompt, _schema, _deadline):
+        agents.append("StructuredGenerator")
+        verified = verify_source_facts(supplier_text, proposed)
+        return structured.build_card(verified).model_dump_json()
 
     monkeypatch.setattr(pipeline, "run_agent", proposed_facts)
+    monkeypatch.setattr(structured.llm, "run_structured", structured_reply)
     client = await connect()
     worker = asyncio.create_task(run_worker())
     handle = None
     try:
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as api:
-            response = await api.post("/jobs", json={"supplier_text": "текст"})
+            response = await api.post("/jobs", json={"supplier_text": supplier_text})
             assert response.status_code == 202, response.text
             job_id = response.json()["id"]
             handle = client.get_workflow_handle(f"card-job-{job_id}")
@@ -63,9 +72,14 @@ async def test_job_reviews_sparse_source_without_unverified_model_facts(database
 
             assert state["status"] == "awaiting_approval", state
             card = state["result"]
-            assert card["confidence"] == 0
-            assert card["characteristics"] == {} and card["sources"] == []
-            assert agents == ["Extractor"]
+            assert card["characteristics"] == expected
+            if expected:
+                assert 0 < card["confidence"] < 0.6
+                assert any("только в турборежиме" in item["quote"] for item in card["sources"])
+                assert agents == ["Extractor", "StructuredGenerator"]
+            else:
+                assert card["confidence"] == 0 and card["sources"] == []
+                assert agents == ["Extractor"]
 
             response = await api.post(f"/workflows/{handle.id}/request-changes")
             assert response.status_code == 200, response.text
