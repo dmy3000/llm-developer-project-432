@@ -67,8 +67,9 @@ def test_extract_verified_preserves_supported_evidence(fake_llm):
     assert facts.evidence["Питание"] == "Питание — 220 В, 50 Гц."
 
 
-def test_pipeline_approves_on_first_critique(fake_llm):
-    fake_llm["scenario"] += [_facts(), CardSelection(), CritiqueReport(verdict="approve")]
+@pytest.mark.parametrize("selection", [CardSelection(), CardSelection().model_dump_json()])
+def test_pipeline_approves_on_first_critique(fake_llm, selection):
+    fake_llm["scenario"] += [_facts(), selection, CritiqueReport(verdict="approve")]
     draft, attempts, verdict, status = asyncio.run(steps.run_pipeline(SOURCE))
     assert verdict == "approved"
     assert status == "done"
@@ -91,7 +92,8 @@ def test_pipeline_approves_on_first_critique(fake_llm):
         "МП 8 — блендер; Мощность: 800 Вт, только в турборежиме",
     ),
 ])
-def test_pipeline_approves_with_full_draft_response(fake_llm, monkeypatch, product_name, title, expected_title):
+@pytest.mark.parametrize("as_json", [False, True])
+def test_pipeline_approves_with_full_draft_response(fake_llm, monkeypatch, product_name, title, expected_title, as_json):
     monkeypatch.setattr(steps.settings, "card_confidence_threshold", 0.6)
     facts = SupplierFacts(
         product_name=product_name,
@@ -103,7 +105,8 @@ def test_pipeline_approves_with_full_draft_response(fake_llm, monkeypatch, produ
         characteristics={"Мощность": "800 Вт", "Материал корпуса": "сталь"},
         benefits=["Стальной корпус"],
     )
-    fake_llm["scenario"] += [facts, proposed, CritiqueReport(verdict="approve")]
+    response = proposed.model_dump_json() if as_json else proposed
+    fake_llm["scenario"] += [facts, response, CritiqueReport(verdict="approve")]
 
     draft, attempts, verdict, status = asyncio.run(steps.run_pipeline("текст"))
 
@@ -140,10 +143,25 @@ def test_pipeline_rejects_unverified_title_before_llm_critique(fake_llm, title, 
     assert result.title == facts.product_name
 
 
+@pytest.mark.parametrize("invalid", [
+    '{"title":"МиксерПро 900","title":"МиксерПро 800","description":"Черновик"}',
+    '{"title":"МиксерПро 800",',
+    '{"title":"МиксерПро 800"}',
+])
+def test_pipeline_rejects_invalid_full_draft_json_before_llm_critique(fake_llm, invalid):
+    fake_llm["scenario"] += [_facts(), invalid]
+
+    result, attempts, verdict, status = asyncio.run(steps.run_pipeline("текст", max_attempts=1))
+
+    assert (attempts, verdict, status) == (1, "rejected", "rejected")
+    assert fake_llm["agents"] == ["Extractor", "Generator"]
+    assert result.title == _facts().product_name
+
+
 def test_pipeline_retries_an_invalid_title_before_llm_critique(fake_llm):
     title = "МиксерПро 800 — погружной блендер"
     fake_llm["scenario"] += [
-        _facts(), CardDraft(title="МиксерПро 900", description=""),
+        _facts(), CardDraft(title="МиксерПро 900", description="").model_dump_json(),
         ContractCardDraft(title=title, description=""), CritiqueReport(verdict="approve"),
     ]
 

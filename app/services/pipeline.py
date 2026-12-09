@@ -23,6 +23,7 @@ from app.services.card_facts import (
     render_card,
     verify_source_facts,
 )
+from app.services.json_utils import JsonResponseError, read_strict_json_object
 
 log = get_logger(__name__)
 
@@ -53,8 +54,18 @@ async def generate(
         prompt += f"\n\nЗамечания критика, учти:\n{issues}"
 
     result = await run_agent(generator_agent, prompt)
+    if accept_full_draft and isinstance(result, str):
+        result = read_strict_json_object(_ensure_json(result))
+    if accept_full_draft and isinstance(result, dict):
+        # CardSelection игнорирует незнакомые поля, поэтому сначала распознаём черновик.
+        response_schema = CardDraft if "title" in result or "description" in result else CardSelection
+        try:
+            result = response_schema.model_validate(result)
+        except ValidationError:
+            raise JsonResponseError("Ответ генератора не соответствует схеме черновика или выбора фактов") from None
     if accept_full_draft and isinstance(result, CardDraft):
         title = put_confirmed_model_first(facts, result.title)
+        log.info("generation_full_draft", model_moved=title != result.title)
         return render_card(facts, CardSelection()).model_copy(update={"title": title})
     if not isinstance(result, CardSelection):
         try:
@@ -105,8 +116,13 @@ async def run_pipeline(
     facts = await extract(supplier_text)
     feedback = None
     for attempt in range(1, max_attempts + 1):
-        draft = await generate(facts, feedback, accept_full_draft=True)
-        report = await critique(facts, draft, allow_fact_title=True)
+        try:
+            draft = await generate(facts, feedback, accept_full_draft=True)
+        except JsonResponseError as error:
+            draft = render_card(facts, CardSelection())
+            report = CritiqueReport(verdict="regenerate", issues=[str(error)])
+        else:
+            report = await critique(facts, draft, allow_fact_title=True)
         if report.verdict == "approve":
             break
         feedback = report.issues
