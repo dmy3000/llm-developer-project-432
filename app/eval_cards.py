@@ -20,7 +20,6 @@ from agents import Agent, ModelSettings
 from agents.exceptions import AgentsException
 from openai import OpenAIError
 from psycopg import Error, OperationalError
-from psycopg.rows import dict_row
 from psycopg_pool import PoolTimeout
 from pydantic import BaseModel, ConfigDict, ValidationError
 from structlog.contextvars import bound_contextvars
@@ -30,6 +29,7 @@ from app.core.db import close_pool, connection
 from app.core.logging import setup_logging
 from app.llm.client import run_agent
 from app.llm.privacy import ContactMasker, redact_payload
+from app.repositories.documents import evaluation_fragments
 from app.repositories.llm_calls import usage_for_job
 from app.schemas.cards import (
     PRODUCT_TITLE_FIELD,
@@ -113,17 +113,8 @@ def score_characteristics(case: Case, card: DocumentCard | None) -> tuple[float 
 
 
 def fragments_for(document_id: str) -> dict[str, dict]:
-    with connection() as conn, conn.cursor(row_factory=dict_row) as cursor:
-        rows = cursor.execute(
-            """
-            SELECT f.document_id || ':' || f.ordinal AS id, f.document_id, d.filename, f.content,
-                   f.page, f.page_kind, f.section, f.location, f.article
-            FROM document_fragments f JOIN documents d ON d.id = f.document_id
-            WHERE f.document_id = %s
-            """,
-            (document_id,),
-        )
-        return {row["id"]: row for row in rows}
+    with connection() as conn:
+        return evaluation_fragments(conn, document_id)
 
 
 def valid_citation(source: FragmentReference, fragment: dict) -> bool:
@@ -265,6 +256,8 @@ async def assess(api: httpx.AsyncClient, case: Case, document: dict, timeout: fl
     if result["status"] == "failed":
         result["outcome"] = "unclassified_failure"
         result["judge"] = "no_card"
+        if job_id:
+            result["usage"] = await asyncio.to_thread(usage_for, job_id)
         return result
 
     contents = [fragment["content"] for fragment in fragments.values()]
@@ -400,7 +393,12 @@ def main() -> None:
     with args.output.open("x", encoding="utf-8") as file:
         file.write(content + "\n")
     print(f"Отчёт сохранён в {args.output}")
-    if any(row["status"] == "error" or row.get("judge") == "error" for row in report["cases"]):
+    if any(
+        row["status"] == "error" or row.get("judge") == "error"
+        or row.get("expected_scan_rejection") is False
+        or (row["status"] == "failed" and not row.get("expected_scan_rejection"))
+        for row in report["cases"]
+    ):
         sys.exit(1)
 
 

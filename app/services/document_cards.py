@@ -3,7 +3,7 @@ import asyncio
 import json
 import re
 import unicodedata
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from decimal import Decimal
 from typing import Annotated
@@ -12,10 +12,13 @@ from agents.exceptions import ModelBehaviorError
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
 from app.agents.prompts import (
+    MISSING_FIELDS_HINT,
     document_critic_agent,
     document_generator_agent,
     document_structured_generator_agent,
+    table_draft_prompt,
 )
+from app.core.config import settings
 from app.core.db import connection
 from app.llm import client as llm
 from app.llm.privacy import ContactMasker, redact_payload
@@ -23,7 +26,6 @@ from app.repositories import documents, search
 from app.schemas.cards import (
     MAX_TITLE_LENGTH,
     PRODUCT_TITLE_FIELD,
-    CritiqueReport,
     DocumentCard,
     DocumentWireDraft,
     FragmentReference,
@@ -32,13 +34,20 @@ from app.schemas.cards import (
 from app.schemas.search import SearchHit
 from app.schemas.security import SecurityReason, SecurityScreening
 from app.services import embeddings
+from app.services.completeness import completeness
 from app.services.document_security import unsafe_output
 from app.services.json_utils import (
     JsonResponseError,
     read_json_object,
     read_strict_json_object,
 )
-from app.services.structured import BLENDER_FIELDS, GENERAL_FIELDS, product_profile
+from app.services.rag_checks import (
+    NUMBERS,
+    critique_issues,
+    field_records,
+    unconfirmed_numbers,
+    unknown_sources,
+)
 from app.services.table_evidence import (
     MATERIAL_FIELDS,
     conditional_price_value,
@@ -57,7 +66,6 @@ EXPLICIT_ARTICLE = re.compile(
     r"\b(?:артикул|sku)\s*(?:[:№]\s*(\w+(?:[./-]\w+)*)|(\d\w*(?:[./-]\w+)*|\w+(?:[./-]\w+)+))",
     re.IGNORECASE,
 )
-NUMBERS = re.compile(r"[+\-−]?\d+(?:[.,]\d+)*")
 WARRANTY_CONDITIONS = re.compile(
     r"\bгарантия ((?:\d+(?:[.,]\d+)? \w+ с даты|не распространяется|"
     r"распространяется только|действует только) [^.!?;]+)",
@@ -68,17 +76,6 @@ WARRANTY_QUOTE = re.compile(
     r"(?:\. гарантия (?:не распространяется|распространяется только|действует только) [^.!?;]+)*)",
     re.IGNORECASE,
 )
-FIELD_RECORD = re.compile(
-    r"(?<!\w)(?P<label>(?i:(?:(?:пиковая|номинальная|максимальная|потребляемая) )?мощность|"
-    r"гарантия|артикул|бренд|модель|количество скоростей|материал ножки)|"
-    r"[А-ЯЁA-Z][а-яёa-z]+(?: [а-яёa-z]+){0,3})(?:,\s*(?i:[км]?вт))?\s*(?::|[—–])\s*",
-)
-BARE_QUANTITY_RECORD = re.compile(
-    r"(?<!\w)(?P<label>(?:(?:пиковая|номинальная|максимальная|потребляемая) )?мощность|"
-    r"гарантия(?= +\d+(?:[.,]\d+)? +(?:д\w+|месяц\w*|год\w*|лет)[, ]+только +(?:для|на)\b))"
-    r"[ \t]+(?=(?:до |от |не менее |не более )?\d)", re.IGNORECASE,
-)
-RECORD_END = re.compile(r"[!?;\n]|\.(?:\s|$)")
 POWER_QUANTITY = re.compile(r"(?P<number>\d+(?:[.,]\d+)?)\s*(?P<unit>[км]?вт)\b", re.IGNORECASE)
 POWER_UNIT_IN_WATTS = {"вт": Decimal(1), "квт": Decimal(1000), "мвт": Decimal("0.001"), "Мвт": Decimal(1000000)}
 TABLE_POWER_NUMBER = re.compile(r"(?:[0-9]{1,3}(?: [0-9]{3})+|[0-9]+)(?:[.,][0-9]+)?")
@@ -132,6 +129,7 @@ class Proposal(BaseModel):
 
     title: CitedTitle
     characteristics: dict[Label, CitedValue] = Field(max_length=16)
+    expected_fields: list[Label] = Field(default_factory=list, max_length=16)
 
 
 class Generation(BaseModel):
@@ -141,6 +139,8 @@ class Generation(BaseModel):
 
 
 class Verification(BaseModel):
+    reviewed_fields: list[str] | None = None
+    recheck_fields: list[str] = Field(default_factory=list)
     card: DocumentCard | None = None
     issues: list[str] = Field(default_factory=list)
     security_issue: SecurityReason | None = None
@@ -295,21 +295,15 @@ def find_context(
     base = hint or (titles[0] if titles else "")
     filters = search.Filters(document_ids=tuple(document_ids), fragment_ids=allowed)
     if prior is None:
-        profiles = {
-            product_profile(re.sub(r"\bблендер(?:ы|ов)\b", "блендер", title.casefold()))
-            for title in titles
-        }
-        profiles.discard(GENERAL_FIELDS)
-        profile = list(profiles.pop()) if len(profiles) == 1 else None
         if article:
             if protected and ContactMasker().mask(article, product_identifier=True)[1]:
-                return CardContext(fragments=[], profile=profile, protected=True)
+                return CardContext(fragments=[], protected=True)
             filters = search.Filters(document_ids=tuple(document_ids), article=article, fragment_ids=allowed)
             with connection() as conn:
                 exact = search.exact_article(conn, article, filters, LOOKUP_LIMIT)
             return CardContext(
                 fragments=_add_sources([], safe_fragments(exact or []), FIRST_CONTEXT_BYTES),
-                article=article, profile=profile, protected=protected,
+                article=article, protected=protected,
             )
         queries = [hint] if hint else titles
     else:
@@ -321,7 +315,7 @@ def find_context(
             if filters.section is not None and prior.fragments[0].filename.lower().endswith(".docx"):
                 model_fragments = safe_fragments(search.keyword(conn, "Модель", filters, LOOKUP_LIMIT))
                 model_names = {_normalize(value) for fragment in model_fragments
-                               for label, value, _ in _field_records(fragment.content) if label == "модель"}
+                               for label, value, _ in field_records(fragment.content) if label == "модель"}
                 if len(model_names) > 1 and not model_hint:
                     return prior
             by_field = [fragment for label in missing or []
@@ -334,7 +328,7 @@ def find_context(
         with connection() as conn:
             candidates.extend(safe_fragments(search.hybrid(conn, query, vector, model, filters, LOOKUP_LIMIT)))
     if prior is None:
-        return CardContext(fragments=_add_sources([], candidates, FIRST_CONTEXT_BYTES), profile=profile, protected=protected)
+        return CardContext(fragments=_add_sources([], candidates, FIRST_CONTEXT_BYTES), protected=protected)
     return CardContext(
         fragments=_add_sources(prior.fragments, candidates, CONTEXT_BYTES),
         article=prior.article,
@@ -361,16 +355,11 @@ async def generate_document_card(context: CardContext, feedback: list[str]) -> G
     explicit_fields = {
         label
         for fragment in context.fragments
-        for label, _, _ in _field_records(fragment.content)
+        for label, _, _ in field_records(fragment.content)
     }
     reserved = {field_key(name) for name in context.source_claims}
     power_fields = (explicit_fields & POWER_FIELDS) - reserved
-    field_instruction = (
-        "Для блендера используй названия Модель, Мощность, Количество скоростей, Материал ножки, Гарантия, "
-        "если они подтверждены. "
-        if context.profile == list(BLENDER_FIELDS) and not power_fields else
-        "Для свойств сохраняй названия полей из источника без уточнений от себя. "
-    )
+    field_instruction = "Сохраняй названия полей из источника без уточнений от себя. "
     if power_fields:
         names = ", ".join(f"«{name.capitalize()}»" for name in sorted(power_fields))
         field_instruction += (
@@ -380,23 +369,58 @@ async def generate_document_card(context: CardContext, feedback: list[str]) -> G
             "для выбранного товара. Режим работы включай в значение и цитату. "
         )
     if power_fields or reserved:
-        named_fields = [field for field in BLENDER_FIELDS if field_key(field) in explicit_fields - POWER_FIELDS - reserved]
+        named_fields = list(dict.fromkeys(
+            label.capitalize() for fragment in context.fragments for label, _, _ in field_records(fragment.content)
+            if label in explicit_fields - POWER_FIELDS - reserved
+        ))
         if named_fields:
             field_instruction += "Включи явно указанные поля: " + ", ".join(named_fields) + ". "
+    if context.structured_draft and context.protected and not context.model_hint and not context.article:
+        headings = [
+            f for f in context.fragments
+            if "paragraph" in f.location and f.content == f.section and 0 < len(f.content) <= MAX_TITLE_LENGTH
+        ]
+        if len(headings) == 1 and all(f.section == headings[0].section for f in context.fragments):
+            heading = headings[0]
+            model_data["образец title"] = CitedTitle(
+                value=heading.content, quote=heading.content, fragment_id=heading.id,
+            ).model_dump()
+            field_instruction += "Скопируй объект title целиком из образца заголовка раздела. "
+            # Пример строится из видимых записей. Каждая цитата ответа всё равно проходит проверку.
+            records = [
+                {"field": label.capitalize(), "value": value, "quote": quote, "fragment_id": source["id"]}
+                for source in sources if "paragraph" in source["location"] and "?" not in source["content"]
+                for label, value, quote in field_records(source["content"])
+                if label not in reserved and len(value) <= 280 and len(quote) <= 700
+            ]
+            if records and len(records) <= 16 and len({r["field"] for r in records}) == len(records):
+                model_data["образец characteristics"] = records
+                field_instruction += "Проверь и перенеси все записи из образца characteristics с полными условиями. "
+    if _source_fields(context):
+        field_instruction += (
+            "Таблица Параметр/Значение уже разобрана приложением. Не повторяй её поля. "
+            "Верни название товара и только дополнительные свойства вне таблицы. "
+        )
     if reserved:
         names = ", ".join(f"«{name}»" for name in context.source_claims)
         field_instruction += f"Приложение уже обработало эти поля: {names}. Пропусти их в ответе. "
     shape = (
+        '{"expected_fields":["…"],"title":{"value":"…","fragment_id":"…","quote":"…"},'
         '"characteristics":[{"field":"название свойства","value":"…","fragment_id":"…","quote":"…"}]}\n'
+        "В expected_fields перечисли пропуски для карточки. "
+        + MISSING_FIELDS_HINT
+        + "В characteristics пиши только подтверждённые характеристики. "
+        "Названия известных полей бери дословно. Учитывай уже обработанные свойства. "
+        "Условия измерения не выделяй в отдельные параметры. Укажи недостающие свойства самого товара. "
         "В characteristics добавляй одну запись на свойство. Если подтверждённых свойств нет, верни []. "
         if context.structured_draft else
+        '{"title":{"value":"…","fragment_id":"…","quote":"…"},'
         '"characteristics":{"название свойства":{"value":"…","fragment_id":"…","quote":"…"}}}\n'
         "В characteristics используй название свойства как ключ. Каждый ключ укажи ровно один раз. "
     )
     prompt = (
-        "Верни JSON с двумя полями. Поле title — объект с дословным названием до 60 символов, ID и цитатой. "
+        "Верни JSON по схеме. Поле title — объект с дословным названием до 60 символов, ID и цитатой. "
         "Структура ответа:\n"
-        '{"title":{"value":"…","fragment_id":"…","quote":"…"},'
         + shape
         + "Когда передана выбранная модель, проверяй принадлежность каждой цитаты именно ей. "
         + field_instruction
@@ -407,6 +431,10 @@ async def generate_document_card(context: CardContext, feedback: list[str]) -> G
         "Если у гарантии, режима или значения есть ограничение, добавь его в value и quote.\n"
         + _json(ContactMasker().payload(model_data) if context.protected else redact_payload(model_data))
     )
+    if title := _table_title(context):
+        model_data["уже обработаны"] = list(context.source_claims)
+        model_data["образец"] = {"title": title.model_dump(), "characteristics": []}
+        prompt = table_draft_prompt(_json(ContactMasker().payload(model_data)))
     try:
         if context.structured_draft:
             raw = await llm.run_agent(document_structured_generator_agent, prompt)
@@ -431,7 +459,10 @@ async def generate_document_card(context: CardContext, feedback: list[str]) -> G
             if reserved.intersection(field_key(claim.field) for claim in supplied_claims):
                 return Generation(issues=["Не добавляйте характеристики, которые уже обработало приложение"])
             supplied = {claim.field: claim.model_dump(exclude={"field"}) for claim in supplied_claims}
-            proposal = Proposal(title=wire.title.model_dump(), characteristics=supplied | context.source_claims)
+            # Без явного списка пропусков используем ориентиры из запроса, а не считаем ответ полным.
+            expected = wire.expected_fields if "expected_fields" in wire.model_fields_set else settings.catalog_fields
+            proposal = Proposal(title=wire.title.model_dump(), characteristics=supplied | context.source_claims,
+                                expected_fields=expected)
         else:
             raw = await llm.run_agent(document_generator_agent, prompt)
             proposal = Proposal.model_validate(read_json_object(raw))
@@ -466,6 +497,12 @@ def _check_proposal_references(
 ) -> tuple[Proposal, list[FragmentReference], list[str], bool]:
     entries = [(PRODUCT_TITLE_FIELD, proposal.title), *proposal.characteristics.items()]
     fragments = {fragment.id: fragment for fragment in context.fragments}
+    absent = unknown_sources((citation.fragment_id for _, citation in entries), fragments)
+    if absent:
+        return proposal, [], [
+            f"{field} — ссылка {claim.fragment_id} отсутствует в переданном контексте"
+            for field, claim in entries if claim.fragment_id in absent
+        ], False
     with connection() as conn:
         stored = search.source_contents(
             conn, document_ids, list({citation.fragment_id for _, citation in entries}), context.article,
@@ -481,12 +518,12 @@ def _check_proposal_references(
     if len(set(fields)) != len(fields):
         issues.append("Названия характеристик должны быть уникальны")
     for (field, claim), matching_words in zip(entries, word_forms, strict=True):
-        fragment = fragments.get(claim.fragment_id)
+        fragment = fragments[claim.fragment_id]
         found = stored.get(claim.fragment_id)
         quote = _normalize(claim.quote)
         value = _normalize(claim.value)
-        if fragment is None:
-            issues.append(f"{field} — ссылка {claim.fragment_id} отсутствует в переданном контексте")
+        if "row" not in fragment.location and value == _normalize(field):
+            issues.append(f"{field} — указано название поля вместо значения")
         elif context.article and (fragment.article or "").casefold() != context.article.casefold():
             issues.append(f"{field} — ссылка относится к другому товару. Нужен артикул {context.article}")
         elif found is None or (not context.protected and found != fragment.content):
@@ -533,7 +570,7 @@ def _check_proposal_references(
                 if field == PRODUCT_TITLE_FIELD and not literal:
                     issues.append(f"{field} — название отсутствует в указанной цитате")
                     continue
-                if set(NUMBERS.findall(value)) - set(NUMBERS.findall(quote)):
+                if unconfirmed_numbers(value, quote):
                     issues.append(f"{field} — числовое значение отсутствует в указанной цитате")
                     continue
                 if not literal and not matching_words:
@@ -561,21 +598,9 @@ def _check_proposal_references(
     return proposal, references, issues, False
 
 
-def _field_records(text: str, *, include_bare_quantities: bool = True) -> Iterator[tuple[str, str, str]]:
-    starts = list(FIELD_RECORD.finditer(text))
-    if include_bare_quantities:
-        starts.extend(BARE_QUANTITY_RECORD.finditer(text))
-        starts.sort(key=re.Match.start)
-    for index, match in enumerate(starts):
-        end = starts[index + 1].start() if index + 1 < len(starts) else len(text)
-        value = RECORD_END.split(text[match.end():end], maxsplit=1)[0].strip()
-        if value:
-            yield field_key(match["label"]), value, text[match.start():match.end() + len(value)]
-
-
 def _quoted_record_fields(content: str, quote: str, value: str) -> set[str]:
     fields = set()
-    for label, recorded_value, record in _field_records(content, include_bare_quantities=False):
+    for label, recorded_value, record in field_records(content, include_bare_quantities=False):
         record = _normalize(record)
         if quote in record or (record in quote and value in _normalize(recorded_value)):
             fields.add(label)
@@ -586,7 +611,7 @@ def _quantity_records(fragment: SearchHit, field: str) -> list[tuple[str, str, C
     is_power = field in POWER_FIELDS
     pattern = POWER_QUANTITY if is_power else WARRANTY_PERIOD
     records = []
-    for label, value, quote in _field_records(fragment.content):
+    for label, value, quote in field_records(fragment.content):
         if label != field and not (is_power and (label == "мощность" or label.endswith(" мощность"))):
             continue
         prefixed = LIMITING_PREFIX.match(value)
@@ -664,7 +689,7 @@ def _power_records(fragments: Iterable[SearchHit]) -> tuple[list[PowerRecord], d
         else:
             product = (PowerProduct(article=_normalize(fragment.article)) if fragment.article else
                        products.get(section, PowerProduct(section=section)))
-            cells = [(quote, label, "", value) for label, value, quote in _field_records(fragment.content)]
+            cells = [(quote, label, "", value) for label, value, quote in field_records(fragment.content)]
         owners = fragment_products.setdefault(fragment.id, set())
         for quote, label, unit, value in cells:
             if "row" not in fragment.location and not fragment.article and label in {"артикул", "модель"}:
@@ -845,7 +870,9 @@ def prepare_power_claims(context: CardContext, document_ids: list[str], screenin
         choices["Модель"] = title
     available = evidence.fragments | {fragment.id: fragment for fragment in context.fragments}
     warranty_claims = {}
-    for fragment in context.fragments:
+    # Отдельный абзац с гарантией может не попасть в первые результаты поиска.
+    # Используем лишь допущенные фрагменты с однозначным владельцем.
+    for fragment in available.values():
         if evidence.fragment_products.get(fragment.id) != {evidence.selected}:
             continue
         for _, _, claim in _quantity_records(fragment, "гарантия"):
@@ -1084,7 +1111,7 @@ def _selected_model_title(context: CardContext) -> CitedTitle | None:
         return None
     requested = _normalize(context.model_hint).removeprefix("модель: ")
     for fragment in context.fragments:
-        for label, value, quote in _field_records(fragment.content):
+        for label, value, quote in field_records(fragment.content):
             if label == "модель" and len(value) <= MAX_TITLE_LENGTH and _normalize(value) == requested:
                 return CitedTitle(value=value, quote=quote, fragment_id=fragment.id)
     return None
@@ -1183,11 +1210,17 @@ def _complete_selected_table_fields(context: CardContext, proposal: Proposal) ->
 
     known = {field_key(key) for key in proposal.characteristics}
     claims: dict[str, list[CitedValue]] = {}
-    for quote, label, _, cell in table_cells(row.content):
-        if label == "артикул" and field_key(cell) == field_key(context.article):
+    for quote, label, unit, cell in table_cells(row.content):
+        if label == "модель":
+            field, value = "Модель", cell
+        elif label == "артикул" and field_key(cell) == field_key(context.article):
             field, value = "Артикул", cell
-        elif label == "цвет":
-            field, value = "Цвет", cell
+        elif label in {"цвет", "бренд"}:
+            field, value = label.capitalize(), cell
+        elif label in POWER_FIELDS and not context.power_selector and _power_measurement(cell, unit) is not None:
+            field, value = label.capitalize(), power_cell_value(cell, unit)
+        elif label == "цена" and unit == "₽" and TABLE_POWER_NUMBER.fullmatch(cell):
+            field, value = quote.split(",", 1)[0], f"{cell} ₽"
         elif (price := conditional_price_value(label, cell)) is not None:
             if label in known:
                 known.add("цена")
@@ -1206,6 +1239,166 @@ def _complete_selected_table_fields(context: CardContext, proposal: Proposal) ->
     return proposal.model_copy(update={"characteristics": proposal.characteristics | additions})
 
 
+def _source_fields(context: CardContext) -> dict[str, CitedValue]:
+    """Дополняем только однозначные записи выбранного товара, без догадок о типе товара."""
+    rows: dict[str, list[CitedValue]] = {}
+    if not context.protected or not context.structured_draft or context.power_review:
+        return {}
+    if len({f.document_id for f in context.fragments}) != 1:
+        return {}
+    for fragment in context.fragments:
+        if fragment.page_kind != "physical" or not fragment.article or fragment.article != context.article:
+            continue
+        for line in fragment.content.splitlines():
+            field, sep, value = line.partition("\t")
+            if not sep or not value or len(value) > 280 or len(field) > 80 or not field:
+                continue
+            if field_key(field) in POWER_FIELDS and context.power_selector:
+                continue
+            rows.setdefault(field, []).append(CitedValue(value=value, quote=line, fragment_id=fragment.id))
+    return {field: items[0] for field, items in rows.items() if len(items) == 1}
+
+
+def _table_title(context: CardContext) -> CitedTitle | None:
+    if context.model_hint or context.power_review:
+        return None
+    row = _selected_table_row(context)
+    if row:
+        cells = table_cells(row.content)
+        models = [item for item in cells if item[1] == "модель"]
+        brands = [item for item in cells if item[1] == "бренд"]
+        if len(models) != 1 or len(brands) > 1:
+            return None
+        parts = brands + models
+        value = " ".join(part[3] for part in parts)
+        quote = "; ".join(part[0] for part in parts)
+        if len(value) <= MAX_TITLE_LENGTH and len(quote) <= 700 and quote in row.content:
+            return CitedTitle(value=value, quote=quote, fragment_id=row.id)
+    else:
+        for name, claim in _source_fields(context).items():
+            if field_key(name) == "модель" and len(claim.value) <= MAX_TITLE_LENGTH:
+                return CitedTitle(**claim.model_dump())
+    return None
+
+
+def _paragraph_fields(context: CardContext, screening: SecurityScreening | None) -> dict[str, CitedValue]:
+    """Дополняем простые текстовые свойства, только если видим всю спецификацию одного товара."""
+    if not (context.protected and context.structured_draft and screening) or context.article or context.power_review:
+        return {}
+    if screening.report.review_reason or any(doc.excluded_fragments for doc in screening.report.documents):
+        return {}
+    if set(screening.allowed) != {f.id for f in context.fragments} or len(context.fragments) != 2:
+        return {}
+    heading, body = sorted(context.fragments, key=lambda f: f.ordinal)
+    if (heading.document_id != body.document_id or heading.content != heading.section or heading.section != body.section
+            or "paragraph" not in body.location or "paragraph" not in heading.location):
+        return {}
+    records = list(field_records(body.content, include_bare_quantities=False))
+    if not records or records[0][0] != "модель" or len({key for key, _, _ in records}) != len(records):
+        return {}
+    model = _normalize(records[0][1])
+    if not (" " + _normalize(heading.content)).endswith(" " + model):
+        return {}
+    if context.model_hint and _normalize(context.model_hint).removeprefix("модель: ") != model:
+        return {}
+    # Отдельная оговорка, вопрос или фраза между записями запрещают дополнение.
+    if ". ".join(quote for _, _, quote in records) != body.content.removesuffix("."):
+        return {}
+    return {
+        label.capitalize(): CitedValue(value=value, quote=quote, fragment_id=body.id)
+        for label, value, quote in records[1:]
+        if label not in POWER_FIELDS and label not in {"артикул", "гарантия"}
+        and len(label) <= 80 and value.isalpha() and len(value) <= 280
+        and field_key(value) not in {"неизвестно", "нет", "отсутствует", "уточняется", "неизвестен", label}
+    }
+
+
+def _complete_document_fields(
+    context: CardContext, proposal: Proposal, power: PowerEvidence, screening: SecurityScreening | None = None,
+) -> Proposal:
+    fields = dict(proposal.characteristics)
+    known = {field_key(key) for key in fields}
+    for key, claim in (_source_fields(context) | _paragraph_fields(context, screening)).items():
+        if field_key(key) not in known and len(fields) < 16:
+            fields[key] = claim
+            known.add(field_key(key))
+    # При пропуске берём только единственную запись из уже проверенного абзаца выбранного товара.
+    if (context.protected and context.structured_draft and not context.power_selector and power.selected
+            and not known.intersection(POWER_FIELDS) and len(fields) < 16):
+        records = power.for_product(power.selected)
+        if len(records) == 1:
+            record = records[0]
+            fragment = next((f for f in context.fragments if f.id == record.fragment_id), None)
+            scope = record.measurement.scope
+            if (fragment and "paragraph" in fragment.location and "?" not in fragment.content
+                    and (not scope or not scope.remainder) and len(record.value) <= 280 and len(record.quote) <= 700
+                    and power.fragment_products.get(fragment.id) == {power.selected}):
+                fields[record.label.capitalize()] = CitedValue(
+                    value=record.value, quote=record.quote, fragment_id=fragment.id,
+                )
+    if "модель" not in known and len(fields) < 16 and context.protected and context.structured_draft:
+        models = {
+            _normalize(value): CitedValue(value=value, quote=quote, fragment_id=fragment.id)
+            for fragment in context.fragments if "paragraph" in fragment.location
+            for label, value, quote in field_records(fragment.content)
+            if label == "модель" and len(value) <= 280 and len(quote) <= 700 and "?" not in fragment.content
+        }
+        if len(models) == 1:
+            fields["Модель"] = next(iter(models.values()))
+    # В уже проиндексированном PDF таблица может быть свёрнута в одну строку.
+    if "гарантия" not in known and context.protected and context.article and len(fields) < 16:
+        warranties = [
+            CitedValue(value=match[1], quote=match[0], fragment_id=fragment.id)
+            for fragment in context.fragments
+            if fragment.page_kind == "physical" and fragment.article == context.article
+            for match in WARRANTY_QUOTE.finditer(fragment.content)
+            if WARRANTY_PERIOD.match(match[1]) and len(match[1]) <= 280 and " с даты " in match[1].casefold()
+        ]
+        if len(warranties) == 1:
+            fields["Гарантия"] = warranties[0]
+    return proposal.model_copy(update={"characteristics": fields}) if fields != proposal.characteristics else proposal
+
+
+def _clean_value(field: str, claim: CitedValue) -> CitedValue:
+    claim = _material_value(field, claim)
+    # Разделитель в ответе может отличаться от табуляции между ячейками PDF.
+    pair = re.compile(rf"{re.escape(field)}(?:\s*[:—–]\s*|\s+)([^;\n]+)", re.IGNORECASE)
+    source = pair.fullmatch(claim.quote)
+    if not source or re.search(r"\.\s+\w+:", source[1]):
+        return claim
+    value = source[1].strip().removesuffix(".")
+    actual = pair.fullmatch(claim.value)
+    if value and (_normalize(claim.value).removesuffix(".") == _normalize(field)
+                  or (actual and _normalize(actual[1]).removesuffix(".") == _normalize(value))):
+        return claim.model_copy(update={"value": value})
+    return claim
+
+
+def expected_fields(context: CardContext, proposal: Proposal) -> list[str]:
+    table_fields = _source_fields(context)
+    # Условие измерения не является отдельным отсутствующим свойством.
+    conditions = {
+        match.lastgroup for label, claim in proposal.characteristics.items() if field_key(label) in POWER_FIELDS
+        for match in POWER_CONDITION.finditer(_normalize(claim.value))
+    }
+    qualifiers = {"напряжение": "voltage", "режим": "mode", "режим работы": "mode", "нагрузка": "load"}
+    labels = [*(context.profile or []), *proposal.characteristics, *table_fields]
+    labels.extend(name for name in proposal.expected_fields if qualifiers.get(field_key(name)) not in conditions)
+    row = _selected_table_row(context)
+    if row:
+        if context.profile is None:
+            labels.extend(settings.catalog_fields)
+        for quote, name, unit, cell in table_cells(row.content, include_empty=True):
+            if name == "цена" and unit == "₽":
+                labels.append(quote.split(",", 1)[0])
+            else:
+                labels.append("Цена" if conditional_price_value(name, cell) else name.capitalize())
+    elif not table_fields:
+        for fragment in context.fragments:
+            labels.extend(label.capitalize() for label, _, _ in field_records(fragment.content))
+    return list(dict.fromkeys(labels))
+
+
 async def verify_document_card(
     context: CardContext, proposal: Proposal, document_ids: list[str], screening: SecurityScreening | None = None,
 ) -> Verification:
@@ -1215,8 +1408,13 @@ async def verify_document_card(
         return Verification(security_issue="unsafe_output")
     if claims != redact_payload(claims, known_from=sources):
         return Verification(issues=[CONTACT_ISSUE])
+    # Для строк таблицы проверку и восстановление единиц выполняет table_support.
+    table_ids = {f.id for f in context.fragments if "row" in f.location}
     proposal = proposal.model_copy(update={
-        "characteristics": {field: _material_value(field, claim) for field, claim in proposal.characteristics.items()},
+        "characteristics": {
+            field: claim if claim.fragment_id in table_ids else _clean_value(field, claim)
+            for field, claim in proposal.characteristics.items()
+        },
     })
     original = proposal
     if (title := _selected_model_title(context)) is not None and title != proposal.title:
@@ -1244,7 +1442,12 @@ async def verify_document_card(
     qualified = proposal if complete_fields == proposal.characteristics else proposal.model_copy(
         update={"characteristics": complete_fields},
     )
-    complete, issue = _include_warranty_conditions(context, _complete_selected_table_fields(context, qualified))
+    table = _complete_selected_table_fields(context, qualified)
+    completed = _complete_document_fields(context, table, power, screening)
+    # Восстановление пропуска не должно отменять поиск противоречащих записей.
+    recheck = [name for name in completed.characteristics
+               if name not in table.characteristics and field_key(name) in POWER_FIELDS]
+    complete, issue = _include_warranty_conditions(context, completed)
     if issue is not None:
         return Verification(issues=[issue])
     if complete is not original:
@@ -1261,29 +1464,25 @@ async def verify_document_card(
             return Verification(issues=redact_payload(issues, known_from=sources))
     model_data = {
         "артикул": context.article,
-        "утверждения": claims,
+        "утверждения": proposal.model_dump(exclude={"expected_fields"}),
         "источники": _model_sources(context, for_critic=True),
     }
     prompt = _json(ContactMasker().payload(model_data) if context.protected else redact_payload(model_data))
+    scope = expected_fields(context, proposal)
     raw = await llm.run_agent(document_critic_agent, prompt, role="aux")
     try:
-        report = CritiqueReport.model_validate(read_json_object(raw))
+        issues = critique_issues(raw)
     except (JsonResponseError, ValidationError):
-        return Verification(issues=["Критик не подтвердил карточку в установленном формате"])
-    if report.verdict != "approve" or report.issues:
-        issues = report.issues[:4] or ["Критик не подтвердил утверждения карточки"]
+        return Verification(issues=["Критик не подтвердил карточку в установленном формате"], reviewed_fields=scope)
+    if issues:
         if context.protected and unsafe_output(issues):
             return Verification(security_issue="unsafe_output")
-        return Verification(issues=redact_payload(issues, known_from=sources))
+        return Verification(issues=redact_payload(issues[:4], known_from=sources), reviewed_fields=scope)
 
     characteristics = {field: claim.value for field, claim in proposal.characteristics.items()}
     # Тексты карточки собираются из уже проверенных утверждений.
     lines = [f"{field}: {value}" for field, value in characteristics.items()]
-    profile = product_profile(proposal.title.value)
-    if profile == GENERAL_FIELDS and context.profile is not None:
-        profile = tuple(context.profile)
-    known = {field_key(key) for key in characteristics}
-    missing = [field for field in profile if field_key(field) not in known]
+    missing, confidence = completeness(characteristics, scope)
     card = DocumentCard(
         schema_version=3,
         title=proposal.title.value,
@@ -1293,11 +1492,11 @@ async def verify_document_card(
         seo={"title": proposal.title.value, "description": lines[0] if lines else proposal.title.value},
         sources=references,
         missing_fields=missing,
-        confidence=(len(profile) - len(missing)) / len(profile),
+        confidence=confidence,
     )
     card_data = card.model_dump()
     if context.protected and unsafe_output(card_data):
         return Verification(security_issue="unsafe_output")
     if card_data != redact_payload(card_data, known_from=sources):
         return Verification(issues=[CONTACT_ISSUE])
-    return Verification(card=card)
+    return Verification(card=card, recheck_fields=recheck)

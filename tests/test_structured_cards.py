@@ -45,7 +45,7 @@ def api(monkeypatch):
 
     async def legacy_agent(agent, _prompt, *, role="main"):
         if agent.name == "Extractor":
-            return SupplierFacts(product_name=TITLE)
+            return SupplierFacts(product_name=TITLE, missing_fields=SPARSE["missing_fields"] if _prompt == SOURCE else [])
         if agent.name == "Critic":
             return CritiqueReport(verdict="approve")
         return replies.pop(0)
@@ -306,9 +306,9 @@ def test_public_card_keeps_power_qualification(api):
     assert any("только в турборежиме" in item["quote"] for item in card["sources"])
 
 
-def test_blender_confidence_uses_fixed_profile_and_only_evidenced_values():
+def test_blender_confidence_uses_extracted_fields_and_only_evidenced_values():
     card = build_card(SupplierFacts(
-        product_name="Погружной блендер",
+        product_name="Погружной блендер", missing_fields=["Количество скоростей"],
         characteristics={"Модель": "МиксерПро 800", "Мощность": "800 Вт", "Гарантия": "24 месяца", "Материал ножки": "сталь"},
         evidence={"Модель": "Модель — МиксерПро 800.", "Мощность": "Мощность — 800 Вт.", "Гарантия": "Гарантия — 24 месяца."},
     ))

@@ -62,11 +62,15 @@ def text_chunks(text: str) -> Iterator[str]:
 def table_row(headers: tuple[str, ...], cells: tuple[object, ...]) -> tuple[str, str | None, str | None]:
     fields = []
     article = brand = None
-    for index, cell in enumerate(cells, start=1):
+    if not any(cell is not None and normalize(str(cell)) for cell in cells):
+        return "", None, None
+    for index, cell in enumerate(cells + (None,) * (len(headers) - len(cells)), start=1):
         value = normalize(str(cell)) if cell is not None else ""
-        if not value:
-            continue
         header = headers[index - 1] if index <= len(headers) else ""
+        if not value:
+            if header:
+                fields.append(f"{header.rstrip(':')}:")
+            continue
         if not header:
             raise DocumentError(f"В таблице отсутствует заголовок колонки {index}")
         key = header.casefold().rstrip(":")

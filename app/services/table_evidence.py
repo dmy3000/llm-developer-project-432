@@ -37,12 +37,14 @@ def _quotes_cell(quote: str, part: str) -> bool:
     return any(cell.strip().rstrip(".;") == part.rstrip(".;") for cell in quote.split("; "))
 
 
-def table_cells(content: str) -> list[tuple[str, str, str, str]]:
+def table_cells(content: str, *, include_empty: bool = False) -> list[tuple[str, str, str, str]]:
     parts = [part.strip() for part in content.split("; ") if part.strip()]
     cells = []
     for part in parts:
         header, separator, cell = part.partition(": ")
-        if separator and cell:
+        if include_empty and part.endswith(":") and not separator:
+            header, separator = part[:-1], ":"
+        if separator and (cell or include_empty):
             header = " ".join(header.replace("_", " ").split())
             unit = HEADER_UNIT.fullmatch(header)
             label = _label(field_key(unit["field"] if unit else header))
@@ -119,6 +121,10 @@ def table_support(field: str, value: str, quote: str, content: str, location: di
     """Возвращает None, если применяются обычные правила проверки цитаты."""
     if "row" not in location or not {"table", "sheet"}.intersection(location):
         return None
+    return check_cells(field, value, quote, content)
+
+
+def check_cells(field: str, value: str, quote: str, content: str) -> bool | None:
     cells = table_cells(content)
 
     if field_key(field) == field_key(PRODUCT_TITLE_FIELD):

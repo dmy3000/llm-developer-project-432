@@ -11,16 +11,14 @@ from app.core.logging import get_logger
 from app.llm import client as llm
 from app.llm.client import run_agent
 from app.schemas import CardSelection, StructuredCard, SupplierFacts
-from app.schemas.cards import CardDraft, TitleRepair, field_key
+from app.schemas.cards import CardDraft, TitleRepair
 from app.services import pipeline
 from app.services.card_facts import UNKNOWN_DESCRIPTION, render_card
+from app.services.completeness import completeness
 from app.services.json_utils import JsonResponseError, parse_llm_json, read_json_object
 
 log = get_logger(__name__)
 
-BASS_FIELDS = ("Количество струн", "Гриф", "Звукосниматели", "Активный предусилитель", "Питание")
-BLENDER_FIELDS = ("Модель", "Мощность", "Количество скоростей", "Материал ножки", "Гарантия")
-GENERAL_FIELDS = ("Модель", "Гарантия")
 MAX_REPAIRS = 2
 CARD_SCHEMA = StructuredCard.model_json_schema()
 CONTRACT_CARD_SCHEMA = CardDraft.model_json_schema()
@@ -84,26 +82,16 @@ def confidence_gate(draft: CardDraft) -> str:
     return "done" if draft.confidence >= settings.card_confidence_threshold else "needs_review"
 
 
-def product_profile(product_name: str) -> tuple[str, ...]:
-    if re.search(r"\bбас(?:-гитара)?\b", product_name, re.IGNORECASE):
-        return BASS_FIELDS
-    if re.search(r"\bблендер\b", product_name, re.IGNORECASE):
-        return BLENDER_FIELDS
-    return GENERAL_FIELDS
-
-
 def build_card(facts: SupplierFacts) -> StructuredCard:
     characteristics = {key: value for key, value in facts.characteristics.items() if facts.evidence.get(key)}
     confirmed = facts.model_copy(update={"characteristics": characteristics})
     draft = render_card(confirmed, CardSelection())
-    profile = product_profile(facts.product_name)
-    known = {field_key(key) for key in characteristics}
-    missing = [key for key in profile if field_key(key) not in known]
+    missing, confidence = completeness(characteristics, [*facts.missing_fields, *facts.characteristics])
     return StructuredCard(
         **draft.model_dump(), schema_version=2,
         seo={"title": draft.title, "description": draft.description.splitlines()[0]},
         sources=[{"field": key, "quote": facts.evidence[key]} for key in characteristics],
-        missing_fields=missing, confidence=(len(profile) - len(missing)) / len(profile),
+        missing_fields=missing, confidence=confidence,
     )
 
 

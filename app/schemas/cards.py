@@ -143,6 +143,7 @@ class DocumentWireField(DocumentWireCitation):
 class DocumentWireDraft(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
+    expected_fields: list[NonBlank] = Field(default_factory=list, max_length=16)
     title: DocumentWireCitation
     characteristics: list[DocumentWireField]
 

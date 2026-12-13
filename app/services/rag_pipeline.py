@@ -9,10 +9,16 @@ from app.core.config import settings
 from app.guardrails import GuardReport, guard_context, guard_output
 from app.guardrails.pii import mask_pii
 from app.llm.client import run_agent
-from app.rag.context import build_context, context_chunk_ids
+from app.rag.context import build_context, context_sources
 from app.rag.retrieval import retrieve
-from app.schemas.cards import CardDraft, CritiqueReport
-from app.services.json_utils import LLMJsonError, parse_llm_json
+from app.schemas.cards import CardDraft
+from app.services.document_security import unsafe_output
+from app.services.json_utils import LLMJsonError
+from app.services.rag_checks import (
+    critique_issues,
+    supports_characteristic,
+    unknown_sources,
+)
 from app.services.structured import CardValidationError, confidence_gate
 
 rag_generator = Agent(
@@ -43,10 +49,14 @@ async def retrieve_context_async(query: str, doc_ids: list[str] | None = None) -
     return build_context(list(unique.values())), report
 
 
-def _validate_sources(card: CardDraft, included: set[str]) -> None:
+def _validate_sources(card: CardDraft, included: dict[str, str]) -> None:
     provided = {source.chunk_id for source in card.sources}
-    if not provided or not provided <= included:
+    if not provided or unknown_sources(provided, included):
         raise SourceValidationError("У карточки должны быть источники из переданного контекста")
+    evidence = [included[key] for key in provided]
+    for field, value in card.characteristics.items():
+        if not supports_characteristic(field, value, evidence):
+            raise SourceValidationError("Проверьте поле, значение, единицу и условия в указанных источниках")
 
 
 async def run_rag_pipeline(
@@ -55,7 +65,7 @@ async def run_rag_pipeline(
     if max_attempts < 1:
         raise ValueError("Нужна хотя бы одна попытка генерации")
     context, guard_report = await retrieve_context_async(query, doc_ids)
-    included = context_chunk_ids(context)
+    included = context_sources(context)
     if not included or (guard_report is not None and guard_report.needs_review):
         return None, 0, "rejected", "needs_review", guard_report
 
@@ -67,11 +77,11 @@ async def run_rag_pipeline(
             raw = await run_agent(rag_generator, json.dumps(request, ensure_ascii=False))
             clean, issues = guard_output(raw)
             if issues:
-                raise CardValidationError("; ".join(issues))
+                return None, attempt, "rejected", "needs_review", guard_report
             card = CardDraft.model_validate_json(clean)
             _validate_sources(card, included)
             review_text = json.dumps({"context": context, "card": card.model_dump()}, ensure_ascii=False)
-            review = CritiqueReport.model_validate(parse_llm_json(await run_agent(rag_critic, review_text)))
+            issues = critique_issues(await run_agent(rag_critic, review_text))
         except SourceValidationError as error:
             last_error, last_card = error, None
             request["feedback"] = [str(error)]
@@ -79,10 +89,12 @@ async def run_rag_pipeline(
             last_error, last_card = CardValidationError("Некорректный формат ответа модели"), None
             request["feedback"] = [str(last_error)]
         else:
-            if review.verdict == "approve":
+            if unsafe_output(issues):
+                return None, attempt, "rejected", "needs_review", guard_report
+            if not issues:
                 return card, attempt, "approved", confidence_gate(card), guard_report
             last_card, last_error = card, None
-            request["feedback"] = [mask_pii(issue)[0] for issue in review.issues]
+            request["feedback"] = issues[:4]
     if last_error is not None:
         raise last_error
     return last_card, max_attempts, "rejected", "rejected", guard_report

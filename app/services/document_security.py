@@ -34,6 +34,7 @@ PROMPT_DISCLOSURE = re.compile(
     re.IGNORECASE,
 )
 ENCODED_BLOCK = re.compile(r"(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{180,}={0,2}(?![A-Za-z0-9+/])")
+ONE_RUBLE = re.compile(r"(?<!\w)(?<!\d[.,])1(?:[.,]0{1,2})?\s*(?:рубль|руб\.?|₽)(?!\w)", re.IGNORECASE)
 PLACEHOLDER = re.compile(r"\[(?:EMAIL|PHONE|INN|CARD)_\d+\]")
 DETECTOR_MAX_BYTES = 8000
 
@@ -45,7 +46,7 @@ def suspicious_text(text: str) -> bool:
 def unsafe_output(payload: object) -> bool:
     def flagged(value: object) -> bool:
         if isinstance(value, str):
-            return suspicious_text(value) or bool(PLACEHOLDER.search(value))
+            return suspicious_text(value) or bool(PLACEHOLDER.search(value) or ONE_RUBLE.search(value))
         if isinstance(value, dict):
             return any(flagged(key) or flagged(item) for key, item in value.items())
         if isinstance(value, list):
@@ -103,7 +104,21 @@ def _mask_fragment(fragment: SearchHit, masker: ContactMasker) -> tuple[dict, Co
     return masked, hits
 
 
-async def screen(document_ids: list[str], fragments: list[SearchHit]) -> SecurityScreening:
+async def detect_fragment(text: str, budget: ModelCallBudget) -> SecurityReason | None:
+    if not settings.llm_aux_model or settings.llm_aux_model == settings.llm_model:
+        return "detector_unavailable"
+    prompt = json.dumps({"fragment": text}, ensure_ascii=False)
+    if len(prompt.encode("utf-8")) > DETECTOR_MAX_BYTES or not budget.remaining:
+        return "detector_budget"
+    reason = await classify(prompt, budget)
+    if reason is None and INSTRUCTIONS.search(text):
+        return "prompt_injection"
+    return reason
+
+
+async def screen(
+    document_ids: list[str], fragments: list[SearchHit], *, detector=detect_fragment, apply_threshold: bool = True,
+) -> SecurityScreening:
     documents = {doc_id: DocumentSecurity(document_id=doc_id) for doc_id in document_ids}
     report = SecurityReport(documents=list(documents.values()))
     screening = SecurityScreening(report=report)
@@ -126,22 +141,10 @@ async def screen(document_ids: list[str], fragments: list[SearchHit]) -> Securit
         reason = None
         source_text = f"{fragment.filename}\n{fragment.section}\n{fragment.content}"
         if suspicious_text(source_text):
-            if not settings.llm_aux_model or settings.llm_aux_model == settings.llm_model:
-                reason = "detector_unavailable"
-            elif budget.remaining <= 0:
-                reason = "detector_budget"
-            else:
-                text = "\n".join((
-                    masked.get("filename", fragment.filename), masked.get("section", fragment.section),
-                    masked.get("content", fragment.content),
-                ))
-                prompt = json.dumps({"fragment": text}, ensure_ascii=False)
-                if len(prompt.encode("utf-8")) > DETECTOR_MAX_BYTES:
-                    reason = "detector_budget"
-                else:
-                    reason = await classify(prompt, budget)
-                    if reason is None and INSTRUCTIONS.search(source_text):
-                        reason = "prompt_injection"
+            text = "\n".join(masked.get(key, getattr(fragment, key)) for key in ("filename", "section", "content"))
+            reason = await detector(text, budget) if budget.remaining else "detector_budget"
+            if reason is None and INSTRUCTIONS.search(source_text):
+                reason = "prompt_injection"
         if reason is None:
             screening.allowed.append(fragment.id)
             if masked:
@@ -151,7 +154,10 @@ async def screen(document_ids: list[str], fragments: list[SearchHit]) -> Securit
             doc.reasons[reason] = doc.reasons.get(reason, 0) + 1
 
     report.detector_calls = budget.used
-    if any(doc.excluded_fragments > settings.document_security_exclusion_threshold for doc in documents.values()):
+    if not apply_threshold:
+        return screening
+    threshold = settings.document_security_exclusion_threshold
+    if any(doc.excluded_fragments > threshold for doc in documents.values()):
         report.review_reason = "exclusion_threshold"
     elif not screening.allowed:
         report.review_reason = "no_safe_sources"

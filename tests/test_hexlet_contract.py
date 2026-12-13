@@ -119,7 +119,7 @@ def test_context_uses_whole_headers_and_tracks_only_included_chunks():
              "metadata": {"doc_id": "spec", "page": 2, "section": "Мощность"}}
     assert context_chunk_ids(build_context([chunk])) == {"one"}
     context = build_context([chunk, {**chunk, "chunk_id": "two"}], max_chars=64)
-    assert context.startswith("[one] лист") and len(context) <= 64
+    assert context.startswith("[one | лист | стр. 2 | Мощность]") and len(context) <= 64
     assert context_chunk_ids(context) == {"one"}
 
 

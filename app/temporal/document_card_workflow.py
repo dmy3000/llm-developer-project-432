@@ -177,18 +177,32 @@ class DocumentCardWorkflow:
                     self._review_status = "needs_review"
                     await self._write_status("needs_review", "\n".join(feedback))
                     return
+                # Сохраняем состав полей только после проверки ссылок и безопасности.
+                if self._protected and result.get("reviewed_fields") and workflow.patched("document-retry-fields-v1"):
+                    prior = json.loads(context_json)
+                    prior["profile"] = result["reviewed_fields"]
+                    context_json = json.dumps(prior, ensure_ascii=False, separators=(",", ":"))
                 await self._write_status("regenerating", "\n".join(feedback))
                 continue
-            if card["missing_fields"] and not supplemented:
+            lookup = card["missing_fields"]
+            if self._protected and result.get("recheck_fields") and workflow.patched("document-recheck-recovered-v1"):
+                lookup = [*lookup, *result["recheck_fields"]]
+            if lookup and not supplemented:
                 supplemented = True
-                extended = await self._find_sources(document_ids, hint, context_json, card["missing_fields"])
+                # Повторный поиск не должен повышать полноту из-за исчезновения пропусков из ответа модели.
+                if self._protected and workflow.patched("document-expected-fields-v1"):
+                    prior = json.loads(context_json)
+                    if prior.get("profile") is None or workflow.patched("document-retry-fields-v1"):
+                        prior["profile"] = [*card["characteristics"], *card["missing_fields"]]
+                        context_json = json.dumps(prior, ensure_ascii=False, separators=(",", ":"))
+                extended = await self._find_sources(document_ids, hint, context_json, lookup)
                 if self._protected and extended is None:
                     await self._security_review("no_safe_sources")
                     return
                 if extended != context_json:
                     context_json = extended
                     check_sources = precheck
-                    feedback = ["Проверь добавленные источники по полям: " + ", ".join(card["missing_fields"])]
+                    feedback = ["Проверь добавленные источники по полям: " + ", ".join(lookup)]
                     continue
             self._draft = json.dumps(card, ensure_ascii=False)
             self._review_status = "awaiting_approval"

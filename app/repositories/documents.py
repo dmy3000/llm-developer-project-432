@@ -128,3 +128,17 @@ def record_error(conn: Connection, document_id: str, status: str, message: str) 
         """,
         (status, message, document_id),
     )
+
+
+def evaluation_fragments(conn: Connection, document_id: str) -> dict[str, dict]:
+    with conn.cursor(row_factory=dict_row) as cursor:
+        rows = cursor.execute(
+            """
+            SELECT f.document_id || ':' || f.ordinal AS id, f.document_id, d.filename, f.content,
+                   f.page, f.page_kind, f.section, f.location, f.article
+            FROM document_fragments f JOIN documents d ON d.id = f.document_id
+            WHERE f.document_id = %s
+            """,
+            (document_id,),
+        )
+        return {row["id"]: row for row in rows}

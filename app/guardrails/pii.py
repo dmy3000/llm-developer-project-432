@@ -1,5 +1,9 @@
 """Маскирование персональных данных без возврата исходных значений."""
-from app.llm.privacy import ContactMasker, MaskedEntity
+from app.llm.privacy import ContactMasker, MaskedEntity, valid_inn
+
+
+def _inn_checksum(digits: str) -> bool:
+    return valid_inn(digits)
 
 
 def mask_pii(text: str) -> tuple[str, list[MaskedEntity]]:

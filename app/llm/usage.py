@@ -4,13 +4,14 @@ import json
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from threading import BoundedSemaphore
 from time import monotonic
 from typing import Literal
 
 from httpx import Request, Response
 from openai import DefaultAsyncHttpxClient
 from psycopg import Error
+from psycopg.errors import LockNotAvailable
+from psycopg_pool import PoolTimeout
 from structlog.contextvars import get_contextvars
 
 from app.core.config import settings
@@ -21,8 +22,7 @@ from app.repositories.llm_calls import write_rows as _write_rows
 Role = Literal["main", "aux", "judge"]
 Operation = Literal["injection_detector"]
 log = get_logger(__name__)
-WRITE_TIMEOUT_S = 1.0
-_write_slots = BoundedSemaphore(2)
+WRITE_TIMEOUT_S = 3.0
 
 
 @dataclass
@@ -103,17 +103,16 @@ async def record_calls(recording: list[ModelCall], role: Role, operation: Operat
         rows.append((context.get("job_id"), context.get("request_id"), call.model, role,
                      call.input_tokens, call.output_tokens, cost, call.duration_ms, call.outcome, call.created_at,
                      operation))
-    task = asyncio.current_task()
-    if task is not None and task.cancelling():
-        log.warning("llm_usage_write_skipped", call_count=len(rows), reason="cancelled")
-        return
-    if not _write_slots.acquire(blocking=False):
-        log.warning("llm_usage_write_skipped", call_count=len(rows), reason="capacity")
-        return
     try:
         async with asyncio.timeout(WRITE_TIMEOUT_S):
-            await _write_rows(rows)
+            try:
+                await _write_rows(rows)
+            except (PoolTimeout, LockNotAvailable):
+                # Только до выдачи соединения либо после отката транзакции.
+                # Не повторяем INSERT при неизвестном результате COMMIT.
+                await _write_rows(rows)
+    except asyncio.CancelledError:
+        log.warning("llm_usage_write_interrupted", call_count=len(rows))
+        raise
     except (Error, TimeoutError) as error:
         log.error("llm_usage_write_failed", call_count=len(rows), error_type=type(error).__name__)
-    finally:
-        _write_slots.release()

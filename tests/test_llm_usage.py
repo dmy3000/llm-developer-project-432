@@ -169,9 +169,8 @@ async def test_slow_usage_write_keeps_completed_card_in_http_and_temporal(monkey
 
 
 @pytest.mark.asyncio
-async def test_usage_overload_skips_pending_writes_and_preserves_results(monkeypatch):
+async def test_usage_concurrent_writes_preserve_all_results(monkeypatch):
     import asyncio
-    from threading import BoundedSemaphore
 
     from structlog.testing import capture_logs
 
@@ -182,7 +181,7 @@ async def test_usage_overload_skips_pending_writes_and_preserves_results(monkeyp
     async def writer(_rows):
         nonlocal writes
         writes += 1
-        if writes == 2:
+        if writes == 3:
             tasks_ready.set()
         await release.wait()
 
@@ -193,19 +192,17 @@ async def test_usage_overload_skips_pending_writes_and_preserves_results(monkeyp
     monkeypatch.setattr(client, "setup_llm", lambda: None)
     monkeypatch.setattr(client.Runner, "run", run)
     monkeypatch.setattr(usage, "_write_rows", writer)
-    monkeypatch.setattr(usage, "_write_slots", BoundedSemaphore(2))
     agent = Agent(name="test", model="main")
 
     with capture_logs() as logs:
-        pending = [asyncio.create_task(client.run_agent(agent, "test")) for _ in range(2)]
+        pending = [asyncio.create_task(client.run_agent(agent, "test")) for _ in range(3)]
         try:
             await asyncio.wait_for(tasks_ready.wait(), timeout=1)
-            assert await client.run_agent(agent, "test") == "ok"
-            assert writes == 2
+            assert writes == 3
         finally:
             release.set()
-            assert await asyncio.gather(*pending) == ["ok", "ok"]
-    assert any(event["event"] == "llm_usage_write_skipped" and event["reason"] == "capacity" for event in logs)
+            assert await asyncio.gather(*pending) == ["ok"] * 3
+    assert [event["event"] for event in logs].count("llm_call") == 3
 
 
 @pytest.mark.asyncio
@@ -226,3 +223,23 @@ async def test_usage_lock_timeout_releases_capacity_and_recording_recovers(datab
         assert conn.execute("SELECT job_id, input_tokens, output_tokens FROM llm_usage").fetchall() == [
             ("lock-test", 1, 2),
         ]
+
+
+@pytest.mark.asyncio
+async def test_usage_retries_only_known_rollbacks(monkeypatch):
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    call = usage.ModelCall("main", 1, 2, 1, "response", datetime.now(UTC))
+    for failure in (usage.PoolTimeout(), usage.LockNotAvailable(), OperationalError(), asyncio.CancelledError()):
+        write = AsyncMock(side_effect=[failure, None])
+        monkeypatch.setattr(usage, "_write_rows", write)
+        if isinstance(failure, asyncio.CancelledError):
+            with pytest.raises(asyncio.CancelledError):
+                await usage.record_calls([call], "main")
+        else:
+            await usage.record_calls([call], "main")
+        if isinstance(failure, (usage.PoolTimeout, usage.LockNotAvailable)):
+            assert write.await_count == 2 and write.await_args_list[0] == write.await_args_list[1]
+        else:
+            assert write.await_count == 1

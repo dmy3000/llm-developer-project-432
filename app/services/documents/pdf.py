@@ -42,6 +42,20 @@ def _single_match(pattern: re.Pattern, text: str) -> str | None:
     return next(iter(values)) if len(values) == 1 else None
 
 
+def _page_text(lines: list[str]) -> str:
+    # Сохраняем границы ячеек однозначной двухколоночной таблицы до свёртки пробелов.
+    for index, key in enumerate(lines[:-1]):
+        if key.casefold() != "параметр" or lines[index + 1].casefold() != "значение":
+            continue
+        cells = [normalize(line) for line in lines[index + 2:]]
+        labels = cells[::2]
+        if (len(cells) >= 4 and len(cells) % 2 == 0 and len(set(labels)) == len(labels)
+                and all(re.fullmatch(r"[^\W\d_][\w /,()%-]{0,79}", label) for label in labels)):
+            rows = [f"{label}\t{value}" for label, value in zip(labels, cells[1::2], strict=True)]
+            return "\n".join([normalize("\n".join(lines[:index + 2])), *rows])
+    return normalize("\n".join(lines))
+
+
 def parse(data: bytes) -> Iterator[Fragment]:
     reader = PdfReader(BytesIO(data))
     if reader.is_encrypted:
@@ -54,5 +68,5 @@ def parse(data: bytes) -> Iterator[Fragment]:
     brand = _single_match(BRAND, document_text)
     for page, lines in enumerate(without_running_headers(pages), start=1):
         section = next((normalize(line) for line in lines if not PAGE_NUMBER.search(line)), f"Страница {page}")
-        for chunk in text_chunks(normalize("\n".join(lines))):
+        for chunk in text_chunks(_page_text(lines)):
             yield Fragment(chunk, page, "physical", section, {"page": page}, article, brand)

@@ -138,7 +138,7 @@ def test_eval_cli_excludes_infrastructure_error_and_writes_judge_error(example, 
     monkeypatch.setattr(eval_cards, "load_cases", lambda _flag: cases)
     monkeypatch.setattr(eval_cards, "load_document", load)
     monkeypatch.setattr(eval_cards, "fragments_for", lambda doc: fragments if doc == "1" else {})
-    monkeypatch.setattr(eval_cards, "usage_for", lambda _job: [])
+    monkeypatch.setattr(eval_cards, "usage_for", lambda job: [{"calls": 2}] if job == "4" else [])
     monkeypatch.setattr(eval_cards, "run_agent", invalid_judge)
     monkeypatch.setattr(eval_cards.httpx, "AsyncClient", lambda **kwargs:
                         real_client(**kwargs, transport=httpx.MockTransport(fastapi)))
@@ -158,6 +158,33 @@ def test_eval_cli_excludes_infrastructure_error_and_writes_judge_error(example, 
     assert manual_case["status"] == "needs_review" and manual_case["characteristics"] == 0
     assert unavailable["outcome"] == "infrastructure_error" and "characteristics" not in unavailable
     assert unknown_case["outcome"] == "unclassified_failure" and "characteristics" not in unknown_case
+    assert unknown_case["usage"] == [{"calls": 2}]
     assert report["averages"]["characteristics"]["count"] == 3
     assert report["counts"]["judge_errors"] == report["counts"]["infrastructure_errors"] == 1
     assert report["counts"]["unclassified_failures"] == report["counts"]["manual_review"] == 1
+
+
+@pytest.mark.parametrize("cases,failed", [
+    ([{"status": "failed", "outcome": "unclassified_failure", "judge": "no_card"}] * 6, True),
+    ([{"status": "failed"}], True),
+    ([{"status": "rejected", "expected_scan_rejection": False}], True),
+    ([{"status": "failed", "expected_scan_rejection": True}], False),
+    ([{"status": "needs_review"}, {"status": "rejected", "expected_scan_rejection": True}], False),
+    ([{"status": "awaiting_approval", "judge": "supported"}], False),
+])
+def test_eval_cli_exit_after_report(monkeypatch, tmp_path, cases, failed):
+    import sys
+
+    async def replay(args):
+        return {"cases": cases}
+
+    path = tmp_path / "report.json"
+    monkeypatch.setattr(eval_cards, "run_eval", replay)
+    monkeypatch.setattr(sys, "argv", ["eval", "--output", str(path)])
+    if failed:
+        with pytest.raises(SystemExit) as exc:
+            eval_cards.main()
+        assert exc.value.code == 1
+    else:
+        eval_cards.main()
+    assert json.loads(path.read_text())["cases"] == cases

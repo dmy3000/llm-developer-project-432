@@ -120,7 +120,7 @@ def test_docx_preserves_one_row_table_with_source_coordinates():
 def test_supplied_pdf_has_physical_pages(filename, article, expected):
     parts = parse_document((DATA / filename).read_bytes(), "pdf")
 
-    assert any(expected in part.content for part in parts)
+    assert any(expected in normalize(part.content) for part in parts)
     assert all(part.article == article and part.location == {"page": part.page} for part in parts)
     assert all(part.page_kind == "physical" and part.section for part in parts)
     if article == "BLD-800":

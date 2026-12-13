@@ -1,15 +1,21 @@
 """Запись и чтение статистики вызовов моделей."""
-from psycopg import AsyncConnection, Connection
+import asyncio
+
+from psycopg import Connection
 from psycopg.rows import dict_row
 
-from app.core.config import settings
+from app.core.db import connection
 
 
 async def write_rows(rows: list[tuple]) -> None:
-    async with await AsyncConnection.connect(settings.database_url, connect_timeout=1) as conn, conn.cursor() as cursor:
-        await cursor.execute("SET LOCAL statement_timeout = '750ms'")
-        await cursor.execute("SET LOCAL lock_timeout = '250ms'")
-        await cursor.executemany(
+    await asyncio.to_thread(_insert_calls, rows)
+
+
+def _insert_calls(rows: list[tuple]) -> None:
+    with connection(timeout=1) as conn, conn.transaction(), conn.cursor() as cursor:
+        cursor.execute("SET LOCAL statement_timeout = '750ms'")
+        cursor.execute("SET LOCAL lock_timeout = '250ms'")
+        cursor.executemany(
             """
             INSERT INTO llm_usage
               (job_id, request_id, model, role, input_tokens, output_tokens, cost_usd,

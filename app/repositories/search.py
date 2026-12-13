@@ -249,7 +249,7 @@ def scoped_power_fragments(conn: Connection, filters: Filters) -> list[SearchHit
         SELECT f.document_id || ':' || f.ordinal AS id, f.document_id, d.filename, f.ordinal,
                f.content, 0.0::float8 AS score, f.page, f.page_kind, f.section, f.location, f.article, f.brand
         {filters}
-          AND f.search_vector @@ to_tsquery('russian', 'мощность | модель | артикул | sku | model')
+          AND f.search_vector @@ to_tsquery('russian', 'мощность | гарантия | модель | артикул | sku | model')
         ORDER BY f.document_id, f.ordinal
     """).format(filters=_FILTER)
     return _search(conn, query, _params(filters, 0))
